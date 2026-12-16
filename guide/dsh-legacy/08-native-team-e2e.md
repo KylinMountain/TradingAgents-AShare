@@ -12,15 +12,17 @@
 
 1. 启动前确认 DSH 版本、临时 profile 在首个模型调用前明确启用、无真实模型路径，确认两个子会话没有读取别队草稿的文件、工具、会话历史或共享协作板路径。Team 初始化未持久化时拒绝创建 Agent，无法建立隔离边界也停止。
 2. 同一证据给两队，两份草稿分别走私有完成路径。验收人员检查每队实际能看到的输入/文件/工具，以及完成前后共享板：自己的 canary 只出现在允许的私有路径，对方 canary 不出现；两队结果分别关联同一 evidence 指纹。失败不让协调者进入综合阶段。
-3. 记录实际工具、调用者与 task/收据 ID（不写私稿）。中断后先读 Team 侧状态、依赖和 revision；只在能确认任务所有权与状态且不会覆盖新结果时推进。依赖未完成时不认领下游任务。子席的模型工具只读，只能使用 `team_task_get`、`team_task_list`。可信测试驱动用真实 child Agent 作调用者原生 CAS 认领；实际激活回执在内存校验通过后，由 root 按 task ID 和 expectedRevision 原生 CAS 完成，保留原 owner，不重分派。模型不自行 claim/complete；无持久化私稿或回执队列。旧 revision 不覆盖新值。官方 `packages/team/agent-team/src/journal.ts:45–75` 先 append 再 flush；如得到 `TEAM_TASK_PERSISTENCE_UNCONFIRMED`，按 ID 和 revision 先读，不盲目重试。缺回执或不明结果留下待核验记录，不假造完成状态。完成后临时 profile 不继续运行。
+3. 记录实际工具、调用者与 task/收据 ID（不写私稿）。中断后先读 Team 侧状态、依赖和 revision；只在能确认任务所有权与状态且不会覆盖新结果时推进。依赖未完成时不认领下游任务。子席的模型工具只读，只能使用 `team_task_get`、`team_task_list`。可信测试驱动用真实 child Agent 作调用者原生 CAS 认领；实际激活回执在内存校验通过后，由 root 按 task ID 和 expectedRevision 原生 CAS 完成，保留原 owner，不重分派。模型不自行 claim/complete；协作板不存私稿，也没有独立的业务回执队列；原生 DSH session JSONL 可能记录合成会话输入和回包。旧 revision 不覆盖新值。官方 `packages/team/agent-team/src/journal.ts:45–75` 先 append 再 flush；如得到 `TEAM_TASK_PERSISTENCE_UNCONFIRMED`，按 ID 和 revision 先读，不盲目重试。缺回执或不明结果留下待核验记录，不假造完成状态。完成后临时 profile 不继续运行。
 
 ## 本地复现与已证结果
 
-用 Node 24，从仓库根目录运行：
+用 Node 24，从仓库根目录运行（方括号内是可选参数，不要输入方括号）：
 
 ```sh
-node integrations/dsh/trading-team/team-e2e.mts /absolute/path/to/dsh
+node integrations/dsh/trading-team/team-e2e.mts /absolute/path/to/dsh [--keep]
 ```
+
+默认在两个进程都结束后清理本次生成的临时 profile、会话 JSONL 和宿主 fixture。仅 `--keep` 保留并打印临时 profile 路径（其中可能有合成会话内容）；宿主 fixture 始终清理。不要把真实或私密材料用于冒烟。
 
 - **本机 rc.2 原生 Team 冒烟**：两个真实子会话运行已注册的固定回包 provider，无网络模型调用。两个实际输入包含同一 evidence 指纹且没有对方的私有标记；共享板不含草稿。两个子席的 `read_peer_draft` 和 `team_task_update` 执行探测均是原生 unknown-tool 拒绝。
 - **任务就绪与唤醒**：可信驱动验证了依赖阻塞、旧 revision 拒绝，以及已退役 child 的实际原生 `UNAUTHORIZED` 拒绝。审核任务变成 ready 后观察 100ms 无新 turn；协调者明确调用 `ctx.subagents.sendMessage`，唤醒同一个 B 子会话做固定回包复核；复核回执通过内存校验后，root 才关闭任务。这个结果不是第三个独立研究席，也不证明模型能自主选择任务状态或完成业务全流程。
