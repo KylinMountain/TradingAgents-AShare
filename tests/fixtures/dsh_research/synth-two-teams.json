@@ -1,0 +1,10 @@
+{
+  "symbol": "SYNTH",
+  "trade_date": "2026-01-05",
+  "horizon": "short",
+  "observations": [
+    {"id": "obs1", "text": "Synthetic A-share-style end-of-day feed: close rose by 4% and reported turnover was twice the median of the prior 20 sessions."},
+    {"id": "obs2", "text": "Synthetic venue audit: the same feed might include a duplicated closing-auction batch; corrected turnover and cross-venue confirmation are not available."},
+    {"id": "obs3", "text": "Synthetic sector basket: the median peer closed flat. No independent next-session observation is in this evidence bundle."}
+  ]
+}
