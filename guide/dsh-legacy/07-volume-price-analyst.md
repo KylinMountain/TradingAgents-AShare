@@ -1,0 +1,9 @@
+# 07 · 量价分析师（Volume Price Analyst / VPA）
+
+基准 `63b25eda444377366ab6e4e265228454c51713f3`，源码静态核对，未运行行情或模型。
+
+- **真席位而非计算函数。** `api/main.py:525–554,604–615` 中 `volume_price` 是 API 默认七席之一，映射到 Volume Price Analyst / `volume_price_report`；`tradingagents/graph/trading_graph.py:59` 的图对象默认七席。裸 `graph/setup.py:85–87` 的默认参数只有六席，不能替代 API 默认。按选席由 `graph/setup.py:150–155,184–225` 构造 quick LLM 节点，与其他选席并行、走自己的 Done，fan-in 后开始投资辩论；周期选择函数原样保留选席（`api/main.py:556–560`）。
+- **角色读写。** `tradingagents/agents/analysts/volume_price_analyst.py:9–41` 读 `company_of_interest`、`trade_date`、可选 `user_intent.focus_areas/specific_questions`，总是构造自己的 short 上下文；使用 `volume_price_system_message`，把 collector 池中的 `vpa_indicators` 与原始 `stock_data` 一并交给模型；不把提示内理论描述当成可观测的机构意图。随后模型流文本、可发 tracker token，写 `volume_price_report` 和包含 agent/horizon/data_window/key_finding/verdict/confidence 的 `analyst_traces`（43–63），trace 不是数据验证。
+- **实际工具与缺数。** 没有 collector 或池 miss 时直接提供「无数据」，仍进入模型；没有角色级直取或模型错误转成功。图另挂 `ToolNode([get_stock_data])`（`graph/trading_graph.py:235–240`），边只看共享 messages 最后一条的 tool_calls（`graph/conditional_logic.py:63–69`），而本席返回 report/trace 不写 messages，也没有 bind_tools。不能把挂载误写成节点缓存 miss 会主动补抓。
+- **预取与水位。** `graph/data_collector.py:248–311,313–360,381–418` 按 ticker+trade_date 池取最长 365 自然日 OHLCV 请求数据，解析结果与技术分析共享；请求起止不是 source 的实际可用时点证明。`_compute_vpa_indicators`（73–188）按数值化后有效行检查 OHLCV 和至少 25 根（20 日基准+5），计算滚动量比、收盘在高低价差的位置、上下影线、5/20 日量能、量价关系、OBV；表格最多近期 30 行，池还含原始 K 线。标签 `get_window(short)` 显示 14 天，**不裁原始 K 线和 VPA 行**。空 CSV、缺列或历史不足可产「VPA 数据不足」，计算异常变文字（353–360）；不能把该文本或名义 14 日误作一条成功证据。原始窗口、指标窗口、实际样本可用时间是三个不同字段。
+- **迁移契约。** 保留独立 short LLM 席和 `volume_price_report`/trace，不将其并入市场分析席，也不把其余角色读用的 VPA 报告改名。TS 角色只读冻结 snapshot 的原始 K 线与带版本派生证据（记录输入 evidence IDs 及实际覆盖），不开放 provider 工具；OHLCV 缺失、样本不足、无可靠 as-of 或计算失败标 gap/abstain，不授权模型补抓或凭空判方向。首期合成测试验证角色合同，不把预计算算法本身或真实 DSH 模型当成已迁。
