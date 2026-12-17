@@ -71,3 +71,11 @@ The submitted question is stored in the private run receipt and bound to the nat
 The root uses DSH’s configured model and native Team board. A role receipt is validated against its admitted assignment and evidence, then completed with native CAS; plain chat text does not publish a result. Detail includes observed persisted events and confirmed task revisions, the configured analyst roster, frozen evidence references and accepted role summaries, not raw agent messages, model settings or drafts. The final report shows the validated synthesis and last Risk Judge verdict only once native tasks and validated receipts have settled. A declined verdict is not approval. Interrupted or unconfirmed state does not authorize automatic retries, and admission is not execution.
 
 The deterministic adapter in `research-fixture-route.mjs` is test-only and not in the tarball. Never mount it in a product profile. Browser activation on installed Web is not a Desktop installation claim.
+
+### Data management
+
+The authenticated DSH owner can import an explicitly selected JSON packet (maximum 48,000 bytes), or sync the single operator-configured `evidenceFile`. For coverage, optionally add a flat `coverage` map such as `{"news":"available","fundamentals":"missing"}`. Absent coverage is undeclared, not measured. Import and sync never start a run. No brokerage or data-vendor credentials are accepted.
+
+The operator may set an absolute `dataDirectory`; otherwise the private catalog is saved inside `receiptDirectory/data`. Use a single DSH Host process per catalog and put both directories outside the agent workspace. The catalog is written atomically and bounded at 128 snapshots. Invalid packets preserve good entries. Duplicate content does not add a snapshot even if its label is changed. Later chart previews and starts use the most recent retained snapshot matching the exact symbol and cutoff date; existing runs retain their own admitted evidence and chart.
+
+Trading-day time and timezone preferences can be saved, but synchronization scheduling is not runnable in this package: it has neither a verified trading calendar nor an independent synchronization executor. There is no cron, next-run estimate, or network provider connector.

@@ -80,24 +80,117 @@ async function readJson(path, max) {
     return JSON.parse(await file.readFile('utf8'))
   } finally { await file.close() }
 }
-/** The file is selected by a local Host operator, never named by the browser. */
-async function evidenceFor(config,input) {
-  if (typeof config.evidenceFile !== 'string' || !isAbsolute(config.evidenceFile)) return undefined
-  let evidence
-  try { evidence=await readJson(config.evidenceFile,48_000) } catch { return undefined }
-  if (evidence?.symbol!==input.symbol || evidence.asOf!==input.asOf
-    || typeof evidence.version!=='string' || !requestIdPattern.test(evidence.version)
-    || !Array.isArray(evidence.items) || !evidence.items.length || evidence.items.length>50) return undefined
-  const ids=new Set()
-  const items=[]
-  for(const item of evidence.items) {
-    if(typeof item?.id!=='string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(item.id) || ids.has(item.id)
-      ||typeof item.summary!=='string' || !item.summary.trim() || item.summary.length>1200) return undefined
-    ids.add(item.id)
-    items.push({id:item.id,summary:item.summary})
+const dataPath='/api/tradingagents/data'
+const maxPacket=48_000
+function packetFor(evidence){
+  if(!evidence||typeof evidence!=='object'||Array.isArray(evidence)||
+    typeof evidence.symbol!=='string'||!symbolPattern.test(evidence.symbol)||!validDate(evidence.asOf)||
+    Buffer.byteLength(JSON.stringify(evidence))>maxPacket||
+    !['symbol','asOf','version','items'].every(key=>Object.hasOwn(evidence,key))||
+    Object.keys(evidence).some(key=>!['symbol','asOf','version','items','chart','coverage'].includes(key))||
+    typeof evidence.version!=='string'||!requestIdPattern.test(evidence.version)||
+    !Array.isArray(evidence.items)||!evidence.items.length||evidence.items.length>50)return undefined
+  const {symbol,asOf}=evidence,ids=new Set(),items=[]
+  for(const item of evidence.items){
+    if(typeof item?.id!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(item.id)||ids.has(item.id)||
+      typeof item.summary!=='string'||!item.summary.trim()||item.summary.length>1200||
+      Object.keys(item).sort().join()!=='id,summary')return undefined
+    ids.add(item.id);items.push({id:item.id,summary:item.summary})
   }
-  return {symbol:input.symbol,asOf:input.asOf,version:evidence.version,items,
-    chart:normalizeChart(evidence.chart,input.symbol,input.asOf)}
+  const chart=normalizeChart(evidence.chart,symbol,asOf)
+  const coverage={}
+  if(evidence.coverage!==undefined){
+    if(!evidence.coverage||typeof evidence.coverage!=='object'||Array.isArray(evidence.coverage))return undefined
+    const entries=Object.entries(evidence.coverage).sort(([a],[b])=>a.localeCompare(b))
+    if(entries.length>32)return undefined
+    for(const [key,value] of entries){
+      if(!/^[a-z][a-z0-9_]{0,39}$/.test(key)||!['available','missing'].includes(value))return undefined
+      Object.defineProperty(coverage,key,{value,enumerable:true})
+    }
+  }
+  return {symbol,asOf,version:evidence.version,items,chart,coverage}
+}
+async function evidenceFor(config,input){
+  if(typeof config.evidenceFile!=='string'||!isAbsolute(config.evidenceFile))return undefined
+  let raw
+  try{raw=await readJson(config.evidenceFile,maxPacket)}catch{return undefined}
+  // A bad optional chart must not invalidate the separately authorized evidence.
+  const packet=packetFor(raw)
+  return packet?.symbol===input.symbol&&packet.asOf===input.asOf?packet:undefined
+}
+function createDataStore(config){
+  const base=config.dataDirectory??(typeof config.receiptDirectory==='string'&&isAbsolute(config.receiptDirectory)
+    ?join(config.receiptDirectory,'data'):undefined)
+  const configured=typeof base==='string'&&isAbsolute(base)
+  const sourceConfigured=typeof config.evidenceFile==='string'&&isAbsolute(config.evidenceFile)
+  const path=configured?join(base,'catalog.json'):undefined
+  const blank=()=>({entries:[],lastAttempt:null,schedule:null})
+  let tail=Promise.resolve()
+  async function read(){
+    if(!path)return blank()
+    try{return await readJson(path,8_000_000)}catch(error){if(error?.code==='ENOENT')return blank();throw error}
+  }
+  async function write(db){
+    await mkdir(base,{recursive:true,mode:0o700})
+    const tmp=path+'.'+randomUUID()+'.tmp'
+    await writeFile(tmp,JSON.stringify(db),{flag:'wx',mode:0o600,flush:true})
+    await rename(tmp,path)
+  }
+  function view(db){
+    const snapshots=db.entries.map(({metadata})=>metadata).reverse()
+    return {ok:true,configured,sourceConfigured,latest:snapshots[0]??null,snapshots,lastAttempt:db.lastAttempt,
+      lastSuccess:snapshots[0]?.importedAt??null,lastFailure:db.lastFailure??null,
+      schedule:{enabled:false,status:db.schedule?'unavailable':'disabled',time:'18:00',timezone:'Asia/Shanghai',days:'trading-days',...db.schedule}}
+  }
+  async function change(value){
+    if(!configured)return {ok:false,code:'DATA_NOT_CONFIGURED'}
+    const db=await read()
+    const at=new Date().toISOString()
+    async function fail(code){
+      db.lastAttempt={at,status:'failed',code};db.lastFailure=db.lastAttempt;await write(db);return {ok:false,code}
+    }
+    if(value?.action==='schedule'){
+      if(value.enabled!==false)return {ok:false,code:'SCHEDULE_UNAVAILABLE'}
+      if(Object.keys(value).sort().join()!=='action,days,enabled,time,timezone'||
+         typeof value.time!=='string'||!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.time)||
+         value.days!=='trading-days'||typeof value.timezone!=='string'||value.timezone.length>64)
+        return {ok:false,code:'INVALID_INPUT'}
+      try{new Intl.DateTimeFormat('en',{timeZone:value.timezone})}catch{return {ok:false,code:'INVALID_INPUT'}}
+      db.schedule={time:value.time,timezone:value.timezone,days:value.days}
+      await write(db);return view(db)
+    }
+    let raw,source
+    if(value?.action==='sync'&&Object.keys(value).length===1){
+      if(!sourceConfigured)return fail('SOURCE_NOT_CONFIGURED')
+      try{raw=await readJson(config.evidenceFile,maxPacket)}catch{return fail('SOURCE_UNAVAILABLE')}
+      source='operator'
+    }else if(value?.action==='import'&&Object.keys(value).sort().join()==='action,packet'){
+      raw=value.packet;source='import'
+    }else return {ok:false,code:'INVALID_INPUT'}
+    const packet=packetFor(raw)
+    if(!packet||(raw.chart!=null&&!packet.chart))return fail('INVALID_PACKET')
+    const {symbol,asOf,version,items,chart,coverage}=packet
+    const sha256=hash({symbol,asOf,items,chart,coverage})
+    if(db.entries.some(entry=>entry.metadata.sha256===sha256)){
+      db.lastAttempt={at,status:'unchanged'};await write(db);return view(db)
+    }
+    if(db.entries.length>=128)return fail('DATA_CAPACITY')
+    db.entries.push({packet,metadata:{symbol,asOf,version,sha256,importedAt:at,source,coverage,hasChart:!!chart}})
+    db.lastAttempt={at,status:'saved'}
+    await write(db);return view(db)
+  }
+  return {
+    async view(){return view(await read())},
+    async packet(input){
+      const entry=(await read()).entries.findLast(({packet})=>packet.symbol===input.symbol&&packet.asOf===input.asOf)
+      return entry?{...entry.packet,snapshotSha256:entry.metadata.sha256}:undefined
+    },
+    change(value){
+      const task=tail.then(()=>change(value))
+      tail=task.catch(()=>{})
+      return task
+    },
+  }
 }
 async function permittedNativeModel(ctx,config) {
   const selected=ctx.agentDefaultModel?.currentSelection()
@@ -138,7 +231,7 @@ function makeStore(dir) {
   }
 }
 
-export function createResearchService(ctx,config={}, {authorizeModel=permittedNativeModel,domain}={}) {
+export function createResearchService(ctx,config={}, {authorizeModel=permittedNativeModel,domain,data=createDataStore(config)}={}) {
   const dir=config.receiptDirectory
   const store=typeof dir==='string' && isAbsolute(dir) ? makeStore(dir) : undefined
   const ready=()=>store?.init()
@@ -158,14 +251,14 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
       const runId='ta-'+hash(input.requestId).slice(0,32)
       const existing=await store.read(runId)
       if(existing)return replay(existing,input)
-      const evidence=await evidenceFor(config,input)
+      const evidence=await data.packet(input)??await evidenceFor(config,input)
       if(!evidence)return sourceUnavailable('EVIDENCE_UNAVAILABLE')
       if(!await authorizeModel(ctx,config))return sourceUnavailable('AUTHORIZED_MODEL_UNAVAILABLE')
       const run=domain?await domain.openRun(owner,{runId,symbol:input.symbol,asOf:input.asOf,selected:config.selectedAnalysts},{
         read:async()=>({version:evidence.version,items:evidence.items}),
       }):undefined
       const row={...input, question:undefined,researchQuestion:input.question, inputFingerprint:hash(input),runId,
-        rootSessionId:randomUUID(),evidenceVersion:run?.evidenceVersion??hash({symbol:evidence.symbol,asOf:evidence.asOf,version:evidence.version,items:evidence.items}),status:'starting',run,stageTasks:{},roleTasks:{},timeline:[],chart:evidence.chart}
+        rootSessionId:randomUUID(),evidenceVersion:run?.evidenceVersion??hash({symbol:evidence.symbol,asOf:evidence.asOf,version:evidence.version,items:evidence.items}),status:'starting',run,stageTasks:{},roleTasks:{},timeline:[],chart:evidence.chart,snapshotSha256:evidence.snapshotSha256}
       row.subjectFingerprint=hash(subjectFor(row))
       record(row,'reserved')
       if(!await store.reserve(runId,row))return replay(await store.read(runId),input)
@@ -346,12 +439,13 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
       const uncertain=((!subjectBound(row)&&row.status==='queued') || (row.pendingChild&&!active.has(runId)) || (row.status==='starting'&&!starting.has(runId)))
       return {...receipt(row),status:uncertain?'reconciliation_needed':settled?'completed':tasks.some(task=>task.status==='in_progress')?'running':row.status==='completed'?'unavailable':row.status,
         tasks,stage:view?.stage,nativePhase,outcome:settled?view.status:undefined,pendingRoles:view?.pendingRoles,evidence:row.run?.evidence??[],
-        products,report,analysts,timeline:row.timeline??[],evidencePlan:row.run?{status:'authorized',version:row.evidenceVersion,items:row.run.evidence}:undefined,researchQuestion:subjectBound(row)?row.researchQuestion:undefined,chart:row.chart??null}
+        products,report,analysts,snapshotSha256:row.snapshotSha256,timeline:row.timeline??[],evidencePlan:row.run?{status:'authorized',version:row.evidenceVersion,items:row.run.evidence}:undefined,researchQuestion:subjectBound(row)?row.researchQuestion:undefined,chart:row.chart??null}
 
     },
     async chart(symbol,asOf){
       if(!symbolPattern.test(symbol??'')||!validDate(asOf))return undefined
-      return (await evidenceFor(config,{symbol,asOf}))?.chart??null
+      const input={symbol,asOf}
+      return (await data.packet(input)??await evidenceFor(config,input))?.chart??null
     },
     async recover(requestId) {
       if(!store||typeof requestId!=='string'||!requestIdPattern.test(requestId))return undefined
@@ -372,20 +466,32 @@ function respond(res,status,body) {
   res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
   res.end(json)
 }
-async function body(req) {
+async function body(req,max=8192) {
   if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return undefined
   const chunks=[]
   let size=0
   for await(const chunk of req) {
     const value=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)
-    if((size+=value.length)>8192)return undefined
+    if((size+=value.length)>max)return undefined
     chunks.push(value)
   }
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'))} catch {return undefined}
 }
 
 export function mountResearchRoute(ctx,config,domain) {
-  const service=createResearchService(ctx,config,{domain})
+  const data=createDataStore(config??{})
+  const service=createResearchService(ctx,config,{domain,data})
+  const disposeData=ctx.webServer.register({kind:'exact',path:dataPath,auth:'required',async handler(req,res,peer){
+    if(peer?.principal?.kind!=='owner')return respond(res,403,{ok:false,code:'OWNER_REQUIRED'})
+    try{
+      if(req.method==='GET')return respond(res,200,await data.view())
+      if(req.method==='POST'){
+        const result=await data.change(await body(req,maxPacket+256))
+        return respond(res,result.ok?200:422,result)
+      }
+      return respond(res,405,{ok:false,code:'METHOD_NOT_ALLOWED'})
+    }catch{return respond(res,503,{ok:false,code:'DATA_UNAVAILABLE'})}
+  }})
   const disposeTool=ctx.tools?.register({
     name:'ta_research_step',
     description:'For an admitted TA coordinator root: dispatch one next eligible research role and return a validated native receipt.',
@@ -428,5 +534,5 @@ export function mountResearchRoute(ctx,config,domain) {
       return respond(res,503,{ok:false,code:'HOST_STATE_UNAVAILABLE',retrySafe:false})
     }
   }})
-  return ()=>{disposeRoute?.();disposeTool?.()}
+  return ()=>{disposeData?.();disposeRoute?.();disposeTool?.()}
 }

@@ -240,3 +240,55 @@ test('root stops until a same-root, claim-bound native role delivers each typed 
   assert.ok(second.report.products.every(product=>product.text.endsWith(subject)&&!product.text.includes(request.question)))
   assert.ok(started.filter(item=>item.runId===another.receipt.runId).every(item=>item.subject===subject))
 })
+
+test('owner data catalog survives cold reopen and never changes admitted run evidence',async t=>{
+  const {ctx,config,order}=await fixture(t,{chart})
+  const calls=[]
+  function mount(){
+    let route
+    ctx.webServer={register(r){if(r.path.endsWith('/data'))route=r}}
+    mountResearchRoute(ctx,config)
+    return async (payload,kind='owner')=>{
+      const req={method:payload?'POST':'GET',headers:{'content-type':'application/json'},
+        async *[Symbol.asyncIterator](){yield JSON.stringify(payload)}}
+      const res={writeHead(status){this.status=status},end(str){this.body=JSON.parse(str)}}
+      await route.handler(req,res,{principal:{kind}})
+      calls.push(res.status);return res.body
+    }
+  }
+  const api=mount()
+  assert.equal((await api(null,'guest')).code,'OWNER_REQUIRED')
+  assert.equal((await api()).schedule.status,'disabled')
+  const first=await api({action:'sync'})
+  assert.equal(first.snapshots.length,1)
+  assert.equal(first.latest.source,'operator')
+  assert.deepEqual(first.latest.coverage,{})
+  assert.equal((await api({action:'sync'})).lastAttempt.status,'unchanged')
+  assert.deepEqual(order,[])
+  const service=createResearchService(ctx,config)
+  const a=await service.start(request)
+  const packet={symbol:request.symbol,asOf:request.asOf,version:'authorized-next',items:[{id:'new',summary:'Approved update'}],
+    chart:{...chart,bars:[{date:chart.asOf,open:20,high:25,low:19,close:21,volume:90}]},
+    coverage:{news:'missing'}}
+  const changed=await api({action:'import',packet})
+  assert.deepEqual(changed.latest.coverage,{news:'missing'})
+  assert.equal((await api({action:'import',packet:{...packet,version:'renamed-pack'}})).lastAttempt.status,'unchanged')
+  assert.equal((await api({action:'import',packet:{...packet,chart:{...packet.chart,bars:[]}}})).code,'INVALID_PACKET')
+  const other={...packet,symbol:'000001.SZ',chart:null}
+  await api({action:'import',packet:other})
+  assert.equal((await api({action:'schedule',enabled:true})).code,'SCHEDULE_UNAVAILABLE')
+  await api({action:'schedule',enabled:false,days:'trading-days',time:'17:45',timezone:'Asia/Shanghai'})
+  assert.equal((await api()).snapshots.length,3)
+  const cold=await mount()()
+  assert.equal(cold.lastFailure.code,'INVALID_PACKET')
+  assert.equal(cold.snapshots.length,3)
+  assert.equal(cold.schedule.status,'unavailable')
+  assert.equal(cold.schedule.time,'17:45')
+  assert.ok(!('nextRun' in cold.schedule))
+  assert.ok(!JSON.stringify(cold).includes(config.evidenceFile))
+  assert.deepEqual(await service.chart(request.symbol,request.asOf),packet.chart)
+  assert.deepEqual((await service.read(a.receipt.runId)).chart,chart)
+  const b=await service.start({...request,requestId:'another-request-1'})
+  assert.notEqual(a.receipt.evidenceVersion,b.receipt.evidenceVersion)
+  assert.equal(order.filter(row=>row[0]==='prompt').length,2)
+})
