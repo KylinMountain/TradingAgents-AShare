@@ -37,8 +37,9 @@ function record(row,kind,details={}){
 const subjectFor = row => ({kind:'user_research_subject',researchQuestion:row.researchQuestion,
   runId:row.runId,rootSessionId:row.rootSessionId,evidenceVersion:row.evidenceVersion})
 const subjectBound = row => typeof row.researchQuestion==='string' && hash(subjectFor(row))===row.subjectFingerprint
+const shanghaiToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())
 function normalizeChart(value,symbol,asOf){
-  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())
+  const today=shanghaiToday()
   if(!value||value.symbol!==symbol||value.asOf!==asOf||
     typeof value.source!=='string'||!value.source.trim()||value.source.length>120||
     !['unadjusted','qfq','hfq'].includes(value.adjustment)||!Array.isArray(value.bars)||
@@ -102,9 +103,17 @@ export function parseLocalDailyCsv(raw){
 }
 const dataPath='/api/tradingagents/data'
 const maxPacket=48_000
-function packetFor(evidence){
+// Legacy operator files accepted metadata long before browser import existed.
+function operatorPacket(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return value
+  return {symbol:value.symbol,asOf:value.asOf,version:value.version,
+    items:Array.isArray(value.items)?value.items.map(item=>({id:item?.id,summary:item?.summary})):value.items,
+    ...(value.coverage===undefined?{}:{coverage:value.coverage}),
+    ...(value.chart===undefined?{}:{chart:value.chart})}
+}
+function packetFor(evidence,{strictChart=false}={}){
   if(!evidence||typeof evidence!=='object'||Array.isArray(evidence)||
-    typeof evidence.symbol!=='string'||!symbolPattern.test(evidence.symbol)||!validDate(evidence.asOf)||
+    typeof evidence.symbol!=='string'||!symbolPattern.test(evidence.symbol)||!validDate(evidence.asOf)||evidence.asOf>shanghaiToday()||
     Buffer.byteLength(JSON.stringify(evidence))>maxPacket||
     !['symbol','asOf','version','items'].every(key=>Object.hasOwn(evidence,key))||
     Object.keys(evidence).some(key=>!['symbol','asOf','version','items','chart','coverage'].includes(key))||
@@ -116,6 +125,11 @@ function packetFor(evidence){
       typeof item.summary!=='string'||!item.summary.trim()||item.summary.length>1200||
       Object.keys(item).sort().join()!=='id,summary')return undefined
     ids.add(item.id);items.push({id:item.id,summary:item.summary})
+  }
+  if(strictChart&&evidence.chart!=null){
+    const c=evidence.chart
+    if(Object.keys(c).sort().join()!=='adjustment,asOf,bars,source,symbol'||!Array.isArray(c.bars)||
+      c.bars.some(bar=>!bar||Object.keys(bar).sort().join()!=='close,date,high,low,open,volume'))return undefined
   }
   const chart=normalizeChart(evidence.chart,symbol,asOf)
   const coverage={}
@@ -135,7 +149,10 @@ async function evidenceFor(config,input){
   let raw
   try{raw=await readJson(config.evidenceFile,maxPacket)}catch{return undefined}
   // A bad optional chart must not invalidate the separately authorized evidence.
-  const packet=packetFor(raw)
+  const projected=operatorPacket(raw)
+  // Ignore unknown ancillary operator metadata on the historical read-only path.
+  if(projected&&typeof projected==='object')delete projected.coverage
+  const packet=packetFor(projected)
   return packet?.symbol===input.symbol&&packet.asOf===input.asOf?packet:undefined
 }
 function createDataStore(config){
@@ -156,11 +173,15 @@ function createDataStore(config){
     await writeFile(tmp,JSON.stringify(db),{flag:'wx',mode:0o600,flush:true})
     await rename(tmp,path)
   }
+  const defaultSchedule={enabled:false,status:'disabled',time:'19:30',timezone:'Asia/Shanghai',days:'trading-days'}
+  const validTime=value=>typeof value==='string'&&/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)
   function view(db){
+    const schedule=db.schedule?.timezone==='Asia/Shanghai'&&db.schedule.days==='trading-days'&&validTime(db.schedule.time)
+      ?{...defaultSchedule,status:'unavailable',time:db.schedule.time}:defaultSchedule
     const snapshots=db.entries.map(({metadata})=>metadata).reverse()
     return {ok:true,configured,sourceConfigured,latest:snapshots[0]??null,snapshots,lastAttempt:db.lastAttempt,
       lastSuccess:snapshots[0]?.importedAt??null,lastFailure:db.lastFailure??null,
-      schedule:{enabled:false,status:db.schedule?'unavailable':'disabled',time:'19:30',timezone:'Asia/Shanghai',days:'trading-days',...db.schedule}}
+      schedule}
   }
   async function change(value){
     if(!configured)return {ok:false,code:'DATA_NOT_CONFIGURED'}
@@ -172,10 +193,8 @@ function createDataStore(config){
     if(value?.action==='schedule'){
       if(value.enabled!==false)return {ok:false,code:'SCHEDULE_UNAVAILABLE'}
       if(Object.keys(value).sort().join()!=='action,days,enabled,time,timezone'||
-         typeof value.time!=='string'||!/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.time)||
-         value.days!=='trading-days'||typeof value.timezone!=='string'||value.timezone.length>64)
+         !validTime(value.time)||value.days!=='trading-days'||value.timezone!=='Asia/Shanghai')
         return {ok:false,code:'INVALID_INPUT'}
-      try{new Intl.DateTimeFormat('en',{timeZone:value.timezone})}catch{return {ok:false,code:'INVALID_INPUT'}}
       db.schedule={time:value.time,timezone:value.timezone,days:value.days}
       await write(db);return view(db)
     }
@@ -198,12 +217,15 @@ function createDataStore(config){
     }else if(value?.action==='import'&&Object.keys(value).sort().join()==='action,packet'){
       raw=value.packet;source='import'
     }else return {ok:false,code:'INVALID_INPUT'}
-    const packet=packetFor(raw)
+    const packet=packetFor(source==='operator'?operatorPacket(raw):raw,{strictChart:source==='import'})
     if(!packet||(raw.chart!=null&&!packet.chart))return fail('INVALID_PACKET')
     const {symbol,asOf,version,items,chart,coverage}=packet
     const sha256=hash({symbol,asOf,items,chart,coverage})
     if(db.entries.some(entry=>entry.metadata.sha256===sha256)){
-      db.lastAttempt={at,status:'unchanged'};await write(db);return view(db)
+      const active=db.entries.findLast(entry=>entry.metadata.symbol===symbol&&entry.metadata.asOf===asOf)
+      db.lastAttempt={at,status:active.metadata.sha256===sha256?'unchanged':'historical_duplicate',
+        matchedSha256:sha256,activeSha256:active.metadata.sha256}
+      await write(db);return view(db)
     }
     if(db.entries.length>=128)return fail('DATA_CAPACITY')
     db.entries.push({packet,metadata:{symbol,asOf,version,sha256,importedAt:at,source,coverage,hasChart:!!chart}})
@@ -282,6 +304,7 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
       const runId='ta-'+hash(input.requestId).slice(0,32)
       const existing=await store.read(runId)
       if(existing)return replay(existing,input)
+      if(input.asOf>shanghaiToday())return sourceUnavailable('INVALID_INPUT')
       const evidence=await data.packet(input)??await evidenceFor(config,input)
       if(!evidence)return sourceUnavailable('EVIDENCE_UNAVAILABLE')
       if(!await authorizeModel(ctx,config))return sourceUnavailable('AUTHORIZED_MODEL_UNAVAILABLE')
@@ -474,7 +497,7 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
 
     },
     async chart(symbol,asOf){
-      if(!symbolPattern.test(symbol??'')||!validDate(asOf))return undefined
+      if(!symbolPattern.test(symbol??'')||!validDate(asOf)||asOf>shanghaiToday())return undefined
       const input={symbol,asOf}
       return (await data.packet(input)??await evidenceFor(config,input))?.chart??null
     },

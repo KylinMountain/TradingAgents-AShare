@@ -90,9 +90,10 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   const [receipt,setReceipt]=useState<TerminalReceipt|null>(null)
   const [acceptedQuestion,setAcceptedQuestion]=useState<{runId:string;text:string}|null>(null)
   const [showData,setShowData]=useState(false)
+  const dataHeader=useRef<HTMLButtonElement|null>(null)
   const dataOpener=useRef<HTMLButtonElement|null>(null)
   function openData(trigger:HTMLButtonElement){dataOpener.current=trigger;setShowData(true)}
-  function closeData(){setShowData(false);window.requestAnimationFrame(()=>dataOpener.current?.focus())}
+  function closeData(){setShowData(false);window.requestAnimationFrame(()=>{const entry=dataOpener.current;(entry?.isConnected?entry:dataHeader.current)?.focus()})}
   const [rail,setRail]=useState<Rail|null>(null)
   const [listError,setListError]=useState('')
   const [runError,setRunError]=useState('')
@@ -246,7 +247,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   return <div className="ta-terminal" ref={shell} data-theme={theme} data-narrow={narrow}>
     <style>{terminalCss}</style>
     <header className="command-bar" inert={!showData&&narrow&&!!rail}><b className="mark" aria-hidden="true">↗</b><strong>TradingAgents</strong><span className="muted">{showData?'数据管理':'投研对话'}</span>
-      {showData?<button className="history-toggle" onClick={closeData}>‹ 返回投研</button>:<><button className="history-toggle" onClick={e=>openData(e.currentTarget)}>数据管理</button><button aria-expanded={rail?.kind==='history'} onClick={e=>rail?.kind==='history'?closeRail():openRail({kind:'history'},e.currentTarget)}>运行历史</button></>}
+      {showData?<button className="history-toggle" onClick={closeData}>‹ 返回投研</button>:<><button ref={dataHeader} className="history-toggle" onClick={e=>openData(e.currentTarget)}>数据管理</button><button aria-expanded={rail?.kind==='history'} onClick={e=>rail?.kind==='history'?closeRail():openRail({kind:'history'},e.currentTarget)}>运行历史</button></>}
     </header>
     {showData&&<DataManager/>}
     <div className="workspace" data-rail={!!rail} hidden={showData}>

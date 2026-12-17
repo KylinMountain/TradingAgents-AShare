@@ -3,7 +3,7 @@ import {coverageRows,createDataClient,DataRefusal,MAX_PACKET_BYTES,type DataActi
 import {dataCss} from './data-css'
 const labels:Record<string,string>={market:'日线行情',fundamentals:'公司财报',news:'资讯',smart_money:'资金流',market_analyst:'日线行情',fundamentals_analyst:'公司财报',news_analyst:'资讯',smart_money_analyst:'资金流',social_media_analyst:'舆情',macro_analyst:'宏观与行业',volume_price_analyst:'量价关系'}
 const coverageLabel=(key:string)=>Object.hasOwn(labels,key)?labels[key]:key
-const attemptNames:Record<string,string>={saved:'快照已验收',unchanged:'内容未变，已去重',failed:'处理失败，未覆盖上次快照',queued:'已排队',running:'处理中'}
+const attemptNames:Record<string,string>={saved:'快照已验收',unchanged:'内容相同，当前快照未变',historical_duplicate:'此快照已在历史中；本次未切换当前快照',failed:'处理失败，未覆盖上次快照',queued:'已排队',running:'处理中'}
 const sourceName=(source:string)=>source==='operator'?'宿主配置的本地源':'导入的授权 JSON'
 const timeText=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
 const errorText=(e:unknown)=>e instanceof Error?e.message:'暂未收到宿主确认。'
@@ -12,36 +12,48 @@ export function DataManager(){
   const [view,setView]=useState<DataView|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState('')
   const [busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[time,setTime]=useState<string|null>(null)
   const lock=useRef(false),file=useRef<HTMLInputElement>(null),current=useRef(0),title=useRef<HTMLHeadingElement>(null)
-  async function refresh(){
-    const request=++current.current
-    setLoading(true)
-    try{const next=await client.read();if(current.current===request){setView(next);setError('')}}
-    catch(e){if(current.current===request)setError(errorText(e))}
-    finally{if(current.current===request)setLoading(false)}
+  const mounted=useRef(false), accessDenied=useRef(false), readAbort=useRef<AbortController|null>(null)
+  function clearDenied(e:DataRefusal){
+    accessDenied.current=true;current.current++;readAbort.current?.abort();setView(null);setTime(null);setNotice('');setLoading(false);setError(e.message)
   }
-  useEffect(()=>{title.current?.focus();void refresh();return()=>{current.current++}},[])
+  async function refresh(){
+    if(!mounted.current)return
+    const request=++current.current
+    readAbort.current?.abort()
+    const controller=new AbortController();readAbort.current=controller
+    setLoading(true)
+    try{const next=await client.read(controller.signal);if(mounted.current&&current.current===request){accessDenied.current=false;setView(next);setError('')}}
+    catch(e){if(mounted.current&&current.current===request){if(e instanceof DataRefusal&&e.denied)clearDenied(e);else {setError(errorText(e));setNotice('')}}}
+    finally{if(mounted.current&&current.current===request)setLoading(false)}
+  }
+  useEffect(()=>{mounted.current=true;title.current?.focus();void refresh();return()=>{mounted.current=false;current.current++;readAbort.current?.abort()}},[])
   useEffect(()=>{
-    if(!['queued','running'].includes(view?.lastAttempt?.status??''))return
-    const id=window.setTimeout(()=>{if(!lock.current)void refresh()},2500)
+    if(!['queued','running'].includes(view?.lastAttempt?.status??'')||error||busy)return
+    const id=window.setTimeout(()=>void refresh(),2500)
     return ()=>window.clearTimeout(id)
-  },[view])
+  },[view,error,busy])
   async function run(make:()=>Promise<DataAction>|DataAction){
-    if(lock.current)return
+    if(!mounted.current||lock.current)return
     lock.current=true;setBusy(true);setNotice('')
+    const request=++current.current;readAbort.current?.abort();setLoading(false)
     let sent=false
     try{
-      const input=await make();const request=++current.current;sent=true
+      const input=await make()
+      if(!mounted.current||request!==current.current)return
+      sent=true
       const result=await client.act(input)
-      if(request!==current.current)return
+      if(!mounted.current||request!==current.current)return
       setView(result);setLoading(false);setError('')
       if(input.action==='schedule'){
         setTime(null)
-        setNotice(result.schedule.time===input.time?'排程草稿已保存，定时采集仍关闭。':'宿主回读的时间与草稿不一致，请核实。')
+        setNotice(result.schedule?.status==='unavailable'&&result.schedule.time===input.time?'排程草稿已保存，定时采集仍关闭。':'宿主回读未确认草稿，定时采集仍关闭。')
       }else setNotice(attemptNames[result.lastAttempt?.status??'']??'已收到宿主回执；当前没有明确的处理结果。')
     }catch(e){
+      if(!mounted.current||request!==current.current)return
+      if(e instanceof DataRefusal&&e.denied){clearDenied(e);return}
       if(sent)await refresh()
-      setNotice(!sent||e instanceof DataRefusal?errorText(e):'未能确认操作结果。已尝试回读，未自动重试。')
-    }finally{lock.current=false;setBusy(false)}
+      if(mounted.current&&!accessDenied.current)setNotice(!sent||e instanceof DataRefusal?errorText(e):'未能确认操作结果。已尝试回读，未自动重试。')
+    }finally{lock.current=false;if(mounted.current)setBusy(false)}
   }
   function choose(selected:File|undefined){
     if(!selected)return
@@ -65,7 +77,7 @@ export function DataManager(){
     {error&&<p role="alert" className="data-error">{error}{view?' 以下为上次确认的状态。':''} <button onClick={()=>void refresh()} disabled={loading||busy}>重新读取</button></p>}
     {!error&&loading&&!view&&<p role="status">正在读取宿主的数据目录…</p>}
     <section className="data-summary" aria-label="最近验收快照" data-latest-version={latest?.version}>
-      <div><div className="data-summary-title"><span className="badge">{latest?(missing.length?'有缺项':ready?'已验收':'覆盖未声明'):view?(view.configured?'尚无快照':'未配置'):'待宿主确认'}</span>
+      <div><div className="data-summary-title"><span className="badge">{latest?(missing.length?'有缺项':ready?'快照已校验':'已通过格式校验 · 覆盖未声明'):view?(view.configured?'尚无已校验快照':'未配置'):'待宿主确认'}</span>
       <strong>{latest?`本地快照 · ${latest.symbol} · 截至 ${latest.asOf}`:'本地证据快照'}</strong></div>
       <p>{latest?(missing.length?'缺项：'+missing.join('、'):'仅覆盖来源声明的项目。'):'仅使用宿主验收的授权数据。'}</p></div>
       {latest&&<div><small>快照版本</small><p>{latest.version}</p></div>}
@@ -86,6 +98,7 @@ export function DataManager(){
           <p className="data-meta">{view?.sourceConfigured?'读取宿主配置的固定本地源。':'宿主未确认可同步的固定本地源。'}</p>
           <p>定时采集 · <span className="badge">未启用</span></p>
           <p className="data-meta">尚无采集服务和交易日历，不能启用。保存草稿不会排期或发起投研。</p>
+          {view&&!schedule&&<p className="data-meta">排程草稿状态待核实，不影响导入或同步。</p>}
           {schedule&&<form className="data-schedule" onSubmit={e=>{e.preventDefault();void run(()=>({action:'schedule',time:time??schedule.time,timezone:'Asia/Shanghai',days:'trading-days',enabled:false}))}}>
             <label>采集时间<input type="time" required value={time??schedule.time} onChange={e=>setTime(e.currentTarget.value)}/></label>
             <label>时区<input value={schedule.timezone} readOnly/></label><button disabled={!available}>保存排程草稿</button>
@@ -100,7 +113,8 @@ export function DataManager(){
           {['AKShare','Tushare','Wind','同花顺 / iFinD'].map(name=><div className="data-source" key={name}><strong>{name}</strong><span className="data-neutral">未接入</span></div>)}
         </section>
         <section className="data-recent"><h2>最近记录</h2>
-          <p data-last-attempt={attempt?.status}>{attempt?`${timeText(attempt.at)} · ${attemptNames[attempt.status]}`:'暂无宿主处理记录。'}</p>
+          <p data-last-attempt={attempt?.status}>{attempt?`${error?'上次确认 · ':''}${timeText(attempt.at)} · ${attemptNames[attempt.status]}`:'暂无宿主处理记录。'}</p>
+          {attempt?.activeSnapshot&&<p className="data-meta">{error?'上次确认的同标的快照':'该标的当前快照'}：{attempt.activeSnapshot.symbol} · 截至 {attempt.activeSnapshot.asOf} · {attempt.activeSnapshot.version}</p>}
           {attempt?.status==='failed'&&attempt.code&&<p className="data-meta">{new DataRefusal(attempt.code).message}</p>}
           <p className="data-message" role="status">{busy?'等待宿主处理…':notice}</p>
         </section>

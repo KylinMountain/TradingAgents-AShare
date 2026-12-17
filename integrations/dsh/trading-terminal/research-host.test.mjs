@@ -7,6 +7,7 @@ import { createResearchService, mountResearchRoute } from './research-host.mjs'
 
 const chart={symbol:'600000.SH',asOf:'2026-01-05',source:'SYNTH only',adjustment:'unadjusted',
   bars:[{date:'2026-01-05',open:12,close:13,high:14,low:11,volume:1300}]}
+const servicePreview=(ctx,config)=>createResearchService(ctx,config).chart('600000.SH','2026-01-05')
 const request={requestId:'test-research-0001',symbol:'600000.SH',asOf:'2026-01-05',question:'What is actually observed?'}
 async function fixture(t, flags={}) {
   const dir=await mkdtemp(join(tmpdir(),'ta-host-test-'))
@@ -259,6 +260,16 @@ test('owner data catalog survives cold reopen and never changes admitted run evi
   const api=mount()
   assert.equal((await api(null,'guest')).code,'OWNER_REQUIRED')
   assert.equal((await api()).schedule.status,'disabled')
+  assert.equal((await api({action:'schedule',enabled:false,days:'trading-days',time:'18:00',timezone:'America/Chicago'})).code,'INVALID_INPUT')
+  const admittedPacket={symbol:request.symbol,asOf:request.asOf,version:'immutable-pack-1',
+    items:[{id:'source1',summary:'Synthetic fixture; not real market data.'}],chart}
+  const extended={...admittedPacket,archiveLabel:'operator notes',
+    items:admittedPacket.items.map(item=>({...item,originalLabel:'private metadata'}))}
+  await writeFile(config.evidenceFile,JSON.stringify(extended))
+  assert.deepEqual(await servicePreview(ctx,config),chart)
+  assert.equal((await api({action:'import',packet:extended})).code,'INVALID_PACKET')
+  assert.equal((await api({action:'import',packet:{...admittedPacket,asOf:'2099-01-05',chart:null}})).code,'INVALID_PACKET')
+  assert.equal((await createResearchService(ctx,config).start({...request,asOf:'2099-01-05'})).code,'INVALID_INPUT')
   const first=await api({action:'sync'})
   assert.equal(first.snapshots.length,1)
   assert.equal(first.latest.source,'operator')
@@ -272,6 +283,11 @@ test('owner data catalog survives cold reopen and never changes admitted run evi
     coverage:{news:'missing'}}
   const changed=await api({action:'import',packet})
   assert.deepEqual(changed.latest.coverage,{news:'missing'})
+  const historical=await api({action:'sync'})
+  assert.deepEqual(historical.lastAttempt,{at:historical.lastAttempt.at,status:'historical_duplicate',
+    matchedSha256:first.latest.sha256,activeSha256:changed.latest.sha256})
+  assert.equal(historical.snapshots.length,2)
+  assert.deepEqual(await service.chart(request.symbol,request.asOf),packet.chart)
   assert.equal((await api({action:'import',packet:{...packet,version:'renamed-pack'}})).lastAttempt.status,'unchanged')
   assert.equal((await api({action:'import',packet:{...packet,chart:{...packet.chart,bars:[]}}})).code,'INVALID_PACKET')
   const other={...packet,symbol:'000001.SZ',chart:null}
@@ -291,6 +307,19 @@ test('owner data catalog survives cold reopen and never changes admitted run evi
   const b=await service.start({...request,requestId:'another-request-1'})
   assert.notEqual(a.receipt.evidenceVersion,b.receipt.evidenceVersion)
   assert.equal(order.filter(row=>row[0]==='prompt').length,2)
+  const file=join(config.receiptDirectory,'data','catalog.json')
+  const db=JSON.parse(await readFile(file,'utf8'))
+  for(const schedule of [{time:'21:00',timezone:'America/Chicago',days:'trading-days'},{time:'oops'}]){
+    await writeFile(file,JSON.stringify({...db,schedule}))
+    const reopened=await mount()()
+    assert.deepEqual(reopened.schedule,{time:'19:30',timezone:'Asia/Shanghai',days:'trading-days',enabled:false,status:'disabled'})
+    assert.equal(reopened.latest.sha256,cold.latest.sha256)
+  }
+  await writeFile(file,JSON.stringify({...db,entries:Array.from({length:128},(_,i)=>({
+    ...db.entries[0],metadata:{...db.entries[0].metadata,sha256:String(i).padStart(64,'0')},
+  }))}))
+  assert.equal((await api({action:'import',packet:{...packet,items:[{id:'extra',summary:'Capacity fixture'}]}})).code,'DATA_CAPACITY')
+  assert.equal((await mount()()).snapshots.length,128)
 })
 
 test('manual sync independently accepts only the configured local daily export',async t=>{
