@@ -1,23 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState, useId } from 'react'
 import { terminalCss } from './terminal-css'
+import { RoleIcon, roleLabels } from './role-icons'
 import { historyDisplayState } from './client-api'
 
 const stages = [
-  { id: 'analyst', name: '分析台' },
-  { id: 'research', name: '研究辩论' },
-  { id: 'trader', name: '交易方案' },
-  { id: 'risk', name: '风控与裁决' },
+  { id: 'analyst', name: '资料分析' },
+  { id: 'research', name: '多空辩论' },
+  { id: 'trader', name: 'Trader 方案' },
+  { id: 'risk', name: '风控裁决' },
 ] as const
 const stageIndex = (stage: string) => stage === 'complete' ? stages.length : stages.findIndex(s => s.id === stage)
 const stageNames = Object.fromEntries(stages.map(s => [s.id, s.name]))
 const nativeTitles:Record<string,string>={analyst:'Analysis',research:'Research',trader:'Proposal',risk:'Risk review'}
 const statusNames: Record<string,string> = {
-  accepted:'已接收', queued:'已受理 · 等待执行', starting:'提交待核实', completed:'已完成', pending:'待执行', waiting:'等待任务', running:'进行中', unavailable:'状态待核实', in_progress:'进行中', revision_required:'待修订', approved_for_research:'研究复核通过',
+  accepted:'已接收', queued:'已受理 · 等待执行', starting:'提交待核实', completed:'已完成', pending:'待执行', not_started:'未开始', waiting:'等待任务', running:'进行中', unavailable:'状态待核实', in_progress:'进行中', revision_required:'待修订', approved_for_research:'研究复核通过',
   revision_exhausted:'修订次数已用尽', rejected:'研究复核未通过', failed:'运行失败', cancelled:'已取消',
   timed_out:'运行超时', interrupted:'运行中断', reconciliation_needed:'待核对宿主回执',
 }
 const isActive = (status: string) => ['accepted','queued','starting','waiting','running','unavailable','in_progress','revision_required'].includes(status)
 const statusLabel = (status: string) => statusNames[status] ?? '状态待核实'
+const adjustmentLabel:Record<string,string>={unadjusted:'不复权',qfq:'前复权',hfq:'后复权'}
 const errorText = (err: unknown) => err instanceof Error ? err.message : '未收到宿主确认'
 
 export type TerminalReceipt = Readonly<{runId:string; rootSessionId:string; messageId?:string; status?:string}>
@@ -27,10 +29,15 @@ export type TerminalProduct = Readonly<{
   stage:'analyst'|'research'|'trader'|'risk'; title:string; text:string;
   evidenceIds:readonly string[]; role?:string; revision?:number;
 }>
+export type TerminalAnalyst = Readonly<{role:string; status:string; taskId?:string; revision?:number}>
+export type TerminalEvent = Readonly<{id:string; kind:string; at:string; taskId?:string; role?:string; stage?:string}>
+export type ChartBar = Readonly<{date:string;open:number;high:number;low:number;close:number;volume:number}>
+export type TerminalChart = Readonly<{symbol:string;asOf:string;source:string;adjustment:string;bars:readonly ChartBar[]}>
 export type TerminalRun = TerminalRunSummary & Readonly<{
   stage:string; outcome?:string; evidenceVersion?:string; pendingRoles?:readonly string[];
   evidence?:readonly TerminalEvidence[]; products?:readonly TerminalProduct[]; tasks?:readonly {id:string; title:string; status:string; revision:number}[];
-  reports?: {kind:'published'; judgment:{verdict:string; text:string; evidenceIds:readonly string[]}} | {kind:'not_published'};
+  chart?:TerminalChart|null; researchQuestion?:string; analysts?:readonly TerminalAnalyst[]; timeline?:readonly TerminalEvent[];
+  report?: {kind:'published';outcome:string;synthesis:TerminalProduct;risk:TerminalProduct}|null;
 }>
 export type TerminalHost = {
   submit(input: {symbol:string; asOf:string; question:string; requestId:string}): Promise<TerminalReceipt>;
@@ -45,6 +52,29 @@ const saveSelected = (runId: string | null) => {
   try { if (runId) window.sessionStorage.setItem(pendingIdKey,runId); else window.sessionStorage.removeItem(pendingIdKey) } catch { /* optional local navigation state */ }
 }
 
+type Rail = {kind:'history'}|{kind:'stage';stage:string;role?:string;evidenceId?:string}
+const eventNames:Record<string,string>={reserved:'已登记',native_root_ready:'宿主会话就绪',stage_claimed:'阶段已认领',role_claimed:'席位已认领',role_published:'席位结果已发布',accepted:'宿主已接收',queued:'已入队',started:'已开始',running:'进行中',completed:'已完成',failed:'失败',claimed:'已认领',delivered:'已交付',stage_started:'阶段已开始',stage_completed:'阶段已完成',run_started:'运行已开始',run_completed:'运行已完成',run_failed:'运行失败',task_completed:'任务已完成',task_claimed:'任务已认领',task_delivered:'任务已交付'}
+const stateDot = (status:string) => status==='completed'?'done':status==='running'||status==='in_progress'?'live':'idle'
+
+/** Actual authorized OHLC. Color convention is A-share red up/green down. */
+function Chart({value}:{value:TerminalChart}) {
+  const bars=value.bars.slice(-28)
+  const low=Math.min(...bars.map(b=>b.low)), high=Math.max(...bars.map(b=>b.high))
+  const volume=Math.max(1,...bars.map(b=>b.volume))
+  const y=(p:number)=>12+105*(high===low?.5:(high-p)/(high-low))
+  return <details className="chart" open>
+    <summary><span><small>行情预览 / 01</small><strong>{value.symbol} · K 线</strong></span><span className="muted">截至 {value.asOf} · {value.source} · {adjustmentLabel[value.adjustment]??value.adjustment}</span></summary>
+    <svg role="img" aria-label={value.symbol+' 经授权的历史开高低收和成交量，红涨绿跌'} viewBox="0 0 620 164" preserveAspectRatio="none">
+      {[12,47,82,117].map(line=><path key={line} d={`M0 ${line}H620`} className="price-grid"/>)}
+      {bars.map((b,i)=>{
+        const x=(i+.5)*620/bars.length, w=Math.min(10,310/bars.length), h=24*b.volume/volume
+        return <g key={b.date} className={b.close>=b.open?'up':'down'}><title>{`${b.date} 开 ${b.open} 高 ${b.high} 低 ${b.low} 收 ${b.close} 量 ${b.volume}`}</title><path d={`M${x} ${y(b.high)}V${y(b.low)}`}/><rect x={x-w/2} y={Math.min(y(b.close),y(b.open))} width={w} height={Math.max(1,Math.abs(y(b.close)-y(b.open)))}/><rect opacity=".5" x={x-w/2} y={155-h} height={h} width={w}/></g>
+      })}
+    </svg>
+    <p className="muted">{bars.length} 根 · 红涨 / 绿跌 · 非实时行情</p>
+  </details>
+}
+
 export function TradingTerminal({host}: {host?: TerminalHost}) {
   const [symbol,setSymbol]=useState('')
   const [question,setQuestion]=useState('')
@@ -53,7 +83,8 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   const [runId,setRunId]=useState<string|null>(readSelected)
   const [run,setRun]=useState<TerminalRun|null>(null)
   const [receipt,setReceipt]=useState<TerminalReceipt|null>(null)
-  const [selected,setSelected]=useState<string|null>(null)
+  const [acceptedQuestion,setAcceptedQuestion]=useState<{runId:string;text:string}|null>(null)
+  const [rail,setRail]=useState<Rail|null>(null)
   const [listError,setListError]=useState('')
   const [runError,setRunError]=useState('')
   const [submitError,setSubmitError]=useState('')
@@ -61,38 +92,50 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   const [uncertain,setUncertain]=useState<string|null>(()=>{try{return window.sessionStorage.getItem(pendingIdKey+'.uncertain')}catch{return null}})
   const [readEpoch,setReadEpoch]=useState(0)
   const [lastSync,setLastSync]=useState<string|null>(null)
-  const [drawer,setDrawer]=useState<'history'|'evidence'|null>(null)
-  const [drawerKind,setDrawerKind]=useState<'history'|'evidence'>('history')
-  const [evidenceId,setEvidenceId]=useState<string|null>(null)
-  const [compose,setCompose]=useState(false)
-  const composeTrigger=useRef<HTMLButtonElement>(null)
-  const firstField=useRef<HTMLInputElement>(null)
-  const feedback=useRef<HTMLDivElement>(null)
-  const drawerClose=useRef<HTMLButtonElement>(null)
-  const inputLocked=useRef(false)
-  const dialog=useRef<HTMLDialogElement>(null)
-  const opener=useRef<HTMLButtonElement|null>(null)
+  const [narrow,setNarrow]=useState(false)
+  const [theme,setTheme]=useState<string|undefined>()
+  const lock=useRef(false), shell=useRef<HTMLDivElement>(null), railRef=useRef<HTMLElement>(null)
+  const opener=useRef<HTMLButtonElement|null>(null), nestedOpener=useRef<HTMLButtonElement|null>(null)
+  const closeButton=useRef<HTMLButtonElement>(null), backButton=useRef<HTMLButtonElement>(null), titleId=useId()
   const selectedRun=run?.runId===runId ? run : null
+  const selectedSummary=runs.find(item=>item.runId===runId)
+  const selectedReceipt=receipt?.runId===runId?receipt:null
+  const currentStatus=selectedRun?.status??selectedReceipt?.status??selectedSummary?.status
+  const waiting=!!runId&&(!selectedRun||isActive(currentStatus??'unavailable')||currentStatus==='reconciliation_needed')
+  const verifiedRunId=selectedRun?.runId??selectedSummary?.runId??selectedReceipt?.runId
+  const chartSymbol=selectedRun?.symbol??selectedSummary?.symbol, chartDate=selectedRun?.asOf??selectedSummary?.asOf
+  const chart=selectedRun?.chart
 
+  useEffect(()=>{
+    const node=shell.current
+    if(!node)return
+    const measure=()=>setNarrow(node.clientWidth<850)
+    const resize=new ResizeObserver(measure);resize.observe(node);measure()
+    const readTheme=()=>{
+      if(document.documentElement.hasAttribute('data-ds-theme-source')){setTheme(document.body.hasAttribute('data-ds-dark-theme')?'dark':'light');return}
+      const parent=node.parentElement
+      const value=parent?getComputedStyle(parent).colorScheme:'normal'
+      setTheme(value==='light'||value==='dark'?value:undefined)
+    }
+    const mo=new MutationObserver(readTheme)
+    for(let el=node.parentElement;el;el=el.parentElement)mo.observe(el,{attributes:true,attributeFilter:['class','style','data-ds-theme-source','data-ds-dark-theme']})
+    readTheme()
+    return ()=>{resize.disconnect();mo.disconnect()}
+  },[])
   useEffect(()=>{
     if(!host)return
     let active=true
     let timer:number|undefined
     async function update(){
-      try{
-        const values=await host!.list()
-        if(!active)return
-        setRuns(values);setListError('')
-      }catch(err){if(active)setListError(errorText(err))}
+      try{const value=await host!.list();if(active){setRuns(value);setListError('')}}
+      catch(err){if(active)setListError(errorText(err))}
       if(active)timer=window.setTimeout(update,5000)
     }
     void update()
     return ()=>{active=false;window.clearTimeout(timer)}
   },[host,readEpoch])
-
+  useEffect(()=>{saveSelected(runId);setRun(null);setRunError('');setLastSync(null)},[runId])
   useEffect(()=>{
-    saveSelected(runId)
-    setRun(null);setSelected(null);setEvidenceId(null);setLastSync(null);setRunError('')
     if(!host||!runId)return
     const requested=runId
     let active=true
@@ -101,151 +144,164 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
       try{
         const value=await host!.read(requested)
         if(!active)return
-        if(value&&value.runId!==requested)throw Error('宿主返回了其他运行的结果，未显示。')
-        setRun(value);setLastSync(new Date().toLocaleTimeString());setRunError(value?'':'暂未读到这次运行；可以再次回查。')
-        if(active&&(!value||isActive(value.status)))timer=window.setTimeout(update,2000)
-      }catch(err){
-        if(active){setRunError(errorText(err));timer=window.setTimeout(update,5000)}
-      }
+        if(!value){setRunError('暂未读到这次运行。');timer=window.setTimeout(update,5000);return}
+        if(value.runId!==requested)throw Error('宿主返回了其他运行的结果，未显示。')
+        setRun(value);setLastSync(new Date().toLocaleTimeString());setRunError('')
+        if(isActive(value.status))timer=window.setTimeout(update,2000)
+      }catch(err){if(active){setRunError(errorText(err));timer=window.setTimeout(update,5000)}}
     }
     void update()
     return ()=>{active=false;window.clearTimeout(timer)}
   },[host,runId,readEpoch])
 
   useEffect(()=>{
-    if(drawer && !dialog.current?.open){dialog.current?.showModal();drawerClose.current?.focus()}
-    else if(!drawer && dialog.current?.open)dialog.current.close()
-  },[drawer])
-  useEffect(()=>{if(compose)firstField.current?.focus()},[compose])
-  useEffect(()=>{if(submitError)feedback.current?.focus()},[submitError])
-
-  function closeCompose(){setCompose(false);composeTrigger.current?.focus()}
-  function openDrawer(kind:'history'|'evidence',trigger:HTMLButtonElement,id:string|null=null){
-    opener.current=trigger;setEvidenceId(id);setDrawerKind(kind);setDrawer(kind)
+    if(rail?.kind==='stage'&&(rail.role||rail.evidenceId))backButton.current?.focus()
+    else if(rail)closeButton.current?.focus()
+  },[rail])
+  function closeRail(){setRail(null);window.requestAnimationFrame(()=>opener.current?.focus())}
+  function openRail(next:Rail,trigger:HTMLButtonElement){opener.current=trigger;nestedOpener.current=null;setRail(next)}
+  function backRail(){
+    if(rail?.kind!=='stage')return
+    const trigger=nestedOpener.current
+    setRail(rail.evidenceId?{kind:'stage',stage:rail.stage,role:rail.role}:{kind:'stage',stage:rail.stage})
+    window.requestAnimationFrame(()=>{if(trigger?.isConnected)trigger.focus()})
   }
+  useEffect(()=>{
+    if(!rail)return
+    function keyboard(e:KeyboardEvent){
+      if(e.key==='Escape'&&(narrow||railRef.current?.contains(document.activeElement))){e.preventDefault();setRail(null);window.requestAnimationFrame(()=>opener.current?.focus())}
+      if(e.key!=='Tab'||!narrow)return
+      const tabs=Array.from(railRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]),a[href],summary')??[]).filter(el=>el.getClientRects().length)
+      const first=tabs[0],last=tabs.at(-1)
+      if(!first||!last)return
+      const contains=railRef.current?.contains(document.activeElement)
+      if(!contains||(e.shiftKey&&document.activeElement===first)){e.preventDefault();(e.shiftKey?last:first).focus()}
+      else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+    }
+    document.addEventListener('keydown',keyboard)
+    return ()=>document.removeEventListener('keydown',keyboard)
+  },[rail,narrow])
 
   function clearUncertain(){
     setUncertain(null)
-    try{window.sessionStorage.removeItem(pendingIdKey+'.uncertain')}catch{/* optional local storage */}
+    try{window.sessionStorage.removeItem(pendingIdKey+'.uncertain')}catch{/* optional local state */}
   }
+  function activate(value:TerminalReceipt){clearUncertain();setSubmitError('');setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1);setRail(null)}
   async function recover(){
-    if(!host||!uncertain||inputLocked.current)return
-    inputLocked.current=true;setBusy(true)
+    if(!host||!uncertain||lock.current)return
+    lock.current=true;setBusy(true)
     try{
       const value=await host.recover(uncertain)
       if(!value){setSubmitError('宿主还未返回这次提交的记录。没有重提。');return}
-      clearUncertain();setSubmitError('');setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1);if(compose)closeCompose()
+      activate(value);setQuestion('')
     }catch(err){setSubmitError(errorText(err))}
-    finally{inputLocked.current=false;setBusy(false)}
+    finally{lock.current=false;setBusy(false)}
   }
   async function submit(event:React.FormEvent){
     event.preventDefault()
-    if(!host||inputLocked.current||uncertain||!symbol.trim()||!asOf||!question.trim())return
-    inputLocked.current=true;setBusy(true);setSubmitError('')
-    const requestId=crypto.randomUUID()
-    try{window.sessionStorage.setItem(pendingIdKey+'.uncertain',requestId)}catch{/* optional local storage */}
+    if(!host||lock.current||waiting||uncertain||!symbol.trim()||!asOf||!question.trim())return
+    lock.current=true;setBusy(true);setSubmitError('')
+    const requestId=crypto.randomUUID(), text=question.trim()
+    try{window.sessionStorage.setItem(pendingIdKey+'.uncertain',requestId)}catch{/* optional local state */}
     try{
-      const value=await host.submit({symbol:symbol.trim().toUpperCase(),asOf,question:question.trim(),requestId})
-      if(!value||typeof value.runId!=='string'||!value.runId.trim())throw Error('未收到有效运行编号')
-      clearUncertain();setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1);if(compose)closeCompose()
+      const value=await host.submit({symbol:symbol.trim().toUpperCase(),asOf,question:text,requestId})
+      if(!value.runId?.trim())throw Error('未收到有效运行编号')
+      activate(value);setAcceptedQuestion({runId:value.runId,text});setQuestion('')
     }catch(err){
       const retrySafe=!!(err&&typeof err==='object'&&'retrySafe' in err&&err.retrySafe===true)
       setSubmitError(errorText(err));if(retrySafe)clearUncertain();else setUncertain(requestId)
-    }finally{inputLocked.current=false;setBusy(false)}
+    }finally{lock.current=false;setBusy(false)}
   }
 
-  const focusedStage=selected??(selectedRun?.stage==='complete'?'risk':selectedRun?.stage==='unknown'?null:selectedRun?.stage)??null
-  const progress=selectedRun?stageIndex(selectedRun.stage):-1
-  const focusedIndex=focusedStage?stageIndex(focusedStage):-1
-  const phaseProducts=selectedRun?.products?.filter(product=>product.stage===focusedStage)??[]
-  const final=selectedRun?.stage==='complete'&&selectedRun.status==='completed'
-  const riskProduct=final?selectedRun.products?.filter(product=>product.stage==='risk'&&product.role==='risk_judge').at(-1):null
-  const judgment=selectedRun?.reports?.kind==='published'?selectedRun.reports.judgment:riskProduct
-  const synthesis=judgment?selectedRun?.products?.filter(product=>product.stage==='research'&&product.role==='research_manager').at(-1):null
-  const selectedSummary=runs.find(item=>item.runId===runId)
-  const verifiedRunId=selectedRun?.runId??selectedSummary?.runId??(receipt?.runId===runId?runId:null)
-  const compactSymbol=selectedRun?.symbol||selectedSummary?.symbol||'投研工作台'
-  const detail=drawerKind==='evidence'?selectedRun?.evidence?.find(item=>item.id===evidenceId):null
-  function evidenceLinks(ids:readonly string[]){
-    return <div className="row">{ids.flatMap(id=>{
-      const evidence=selectedRun?.evidence?.find(item=>item.id===id)
-      return evidence?[<button key={id} data-evidence-id={id} onClick={event=>openDrawer('evidence',event.currentTarget,evidence.id)}>{id}</button>]:[]
-    })}</div>
+  const roster=selectedRun?.analysts??[]
+  const done=roster.filter(r=>r.status==='completed').length, live=roster.filter(r=>stateDot(r.status)==='live').length, pending=roster.filter(r=>['waiting','pending','queued','not_started'].includes(r.status)).length
+  const report=selectedRun?.report
+  const activeStage=rail?.kind==='stage'?rail.stage:null
+  const phase=selectedRun?.stage??'unknown'
+  const activeRole=rail?.kind==='stage'&&rail.role?roster.find(r=>r.role===rail.role):null
+  const detail=rail?.kind==='stage'&&rail.evidenceId?selectedRun?.evidence?.find(v=>v.id===rail.evidenceId):null
+  const publications=selectedRun?.products?.filter(p=>p.stage===activeStage&&(!activeRole||p.role===activeRole.role))??[]
+  const message=selectedRun?.researchQuestion??(acceptedQuestion?.runId===runId?acceptedQuestion?.text:undefined)
+  function evidenceLinks(ids:readonly string[],stage:string){
+    return <div className="evidence-links">{ids.filter(id=>selectedRun?.evidence?.some(e=>e.id===id)).map(id=><button key={id} data-evidence-id={id} onClick={event=>{
+      if(rail?.kind==='stage'&&railRef.current?.contains(event.currentTarget)){nestedOpener.current=event.currentTarget;setRail({...rail,evidenceId:id})}
+      else openRail({kind:'stage',stage,evidenceId:id},event.currentTarget)
+    }}>证据 {id}</button>)}</div>
   }
-
-  return <div className="ta-terminal">
+  function publication(value:TerminalProduct){return <article className="publication" key={[value.role,value.revision,value.title].join('/')}>
+    <h3>{value.stage==='research'&&value.role==='research_manager'?'研究综合':value.role==='risk_judge'?'风险复核':value.role?roleLabels[value.role]??value.title:value.title}</h3><p className="report">{value.text}</p>
+    {value.revision!==undefined&&<small>修订 {value.revision}</small>}
+    {evidenceLinks(value.evidenceIds,value.stage)}
+  </article>}
+  return <div className="ta-terminal" ref={shell} data-theme={theme} data-narrow={narrow}>
     <style>{terminalCss}</style>
-    <header className="command-bar">
-      <b className="logo" aria-hidden="true">↗</b><div className="brand"><strong>TradingAgents</strong><span>DSH Teams · 投研工作台</span></div>
-      <div className="toolbar">
-        <button ref={composeTrigger} className="primary" aria-controls="ta-compose" aria-expanded={compose} onClick={()=>compose?closeCompose():setCompose(true)}>{compose?'收起新研究':'＋ 新研究'}</button>
-        <button aria-haspopup="dialog" onClick={event=>openDrawer('history',event.currentTarget)}>运行历史</button>
-      </div>
-    </header>
-    <main><div className="work">
-      <section className="composer" id="ta-compose" data-expanded={compose} inert={!compose} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();closeCompose()}}}>
-        <div className="composer-clip"><form onSubmit={submit}>
-          <label>标的<input ref={firstField} value={symbol} onChange={event=>setSymbol(event.target.value)} required maxLength={24} placeholder="例如 000001.SZ" /></label>
-          <label>数据截至<input type="date" value={asOf} onChange={event=>setAsOf(event.target.value)} required /></label>
-          <label>研究问题<textarea value={question} onChange={event=>setQuestion(event.target.value)} required maxLength={500} placeholder="你希望核实什么？" /></label>
-          <button className="primary" disabled={!host||busy||!!uncertain}>{busy?'正在向宿主提交…':'发起研究'}</button>
-        </form>{!host && <p role="status" className="muted">宿主投研服务未连接，不能发起研究。</p>}</div>
-      </section>
-      {(uncertain||submitError) && <div ref={feedback} tabIndex={-1} role="alert" className="panel alert"><strong>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong>{submitError&&<p>{submitError}</p>}<p>{uncertain?'没有自动重提。先查看运行历史，确认宿主是否已经接收。':'宿主确认未接收，可修正后手动提交。'}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
-      <section className="panel overview" data-run-id={verifiedRunId??undefined} data-root-session-id={selectedRun?.rootSessionId??(receipt?.runId===runId?receipt?.rootSessionId:undefined)}>
-        <p className="eyebrow">投研终端 <span aria-hidden="true">/</span> 运行概览</p><div className="row"><h1>{compactSymbol}</h1>{selectedRun&&<span className="badge" role="status" data-status={selectedRun.status}>{runError?'上次确认：':''}{statusLabel(selectedRun.outcome??selectedRun.status)}</span>}</div>
-        {verifiedRunId&&<p className="muted">运行 {verifiedRunId}{selectedRun?.asOf?' · 数据截至 '+selectedRun.asOf:''}{selectedRun?.evidenceVersion?' · 证据版本 '+selectedRun.evidenceVersion:''}</p>}
-        {!runId&&<p className="muted">打开运行历史，或从上方发起新研究。</p>}
-        {runId&&!selectedRun&&!runError&&<p role="status">正在读取宿主记录…</p>}
-        {receipt?.runId===runId&&!selectedRun&&<p role="status">已收到运行编号，正在等待读回。</p>}
-        {runError&&<p role="status" className="muted">回读中断：{runError} {lastSync?' · 上次成功 '+lastSync:''}。不会重新提交。</p>}
-        <div className="chart-empty"><strong>行情图</strong><p>{!runId?'选择运行后查看行情。':!selectedRun?'尚未收到此运行的行情回执。':'本次运行未提供经授权的行情。'}</p></div>
-      </section>
-      <section className="panel route"><h2>协作工作流</h2>
-        <div className="steps" style={{'--step':Math.max(focusedIndex,0)} as React.CSSProperties} data-has-focus={focusedIndex>=0}>{stages.map((stage,i)=><button key={stage.id} data-stage={stage.id} aria-pressed={stage.id===focusedStage} onClick={()=>setSelected(stage.id)} disabled={!selectedRun}>
-          <span className="step-number" aria-hidden="true">0{i+1}</span>{stage.name}<small>{selectedRun?.tasks?.find(task=>task.title===nativeTitles[stage.id])?.status ? statusLabel(selectedRun.tasks.find(task=>task.title===nativeTitles[stage.id])!.status) : progress<0?'待宿主确认':i===progress?'当前环节':i>progress?'等待上游':'已推进'}</small>
-        </button>)}</div>
-        <div className="result"><div className="stage-content" key={focusedStage??'none'}>
-          <h3>{focusedStage?stageNames[focusedStage]:'研究状态'}</h3>
-          {focusedIndex>progress&&progress>=0 ? <p>等待上游回执，当前没有此环节结果。</p> :
-            focusedIndex===progress&&selectedRun?.pendingRoles?.length ? <p>尚待：{selectedRun.pendingRoles.join('、')}</p> :
-            <p>{selectedRun?'阶段信息来自宿主回执。':'尚未收到运行回执。'}</p>}
-          {phaseProducts.length>0?<div className="phase-products">{phaseProducts.map((product,i)=><article key={i} className="product">
-            <h3>{product.title}</h3>
-            {(product.role||product.revision!==undefined)&&<p className="muted">{[product.role,product.revision!==undefined?'修订 '+product.revision:undefined].filter(Boolean).join(' · ')}</p>}
-            <p className="report">{product.text}</p>{evidenceLinks(product.evidenceIds)}
-          </article>)}</div> : selectedRun&&focusedStage&&focusedIndex<=progress&&<p className="muted">尚无此环节可公开的已验证材料。</p>}
+    <header className="command-bar" inert={narrow&&!!rail}><b className="mark" aria-hidden="true">↗</b><strong>TradingAgents</strong><span className="muted">投研对话</span><button aria-expanded={rail?.kind==='history'} className="history-toggle" onClick={e=>rail?.kind==='history'?closeRail():openRail({kind:'history'},e.currentTarget)}>运行历史</button></header>
+    <div className="workspace" data-rail={!!rail}>
+      <main className="chat" inert={narrow&&!!rail}>
+        <div className="timeline">
+          <div className="conversation">
+            {message&&<div className="question-bubble"><small>你{chartSymbol?' · '+chartSymbol:''}</small><p className="report">{message}</p></div>}
+            <section className="overview" data-run-id={verifiedRunId} data-root-session-id={selectedRun?.rootSessionId??selectedReceipt?.rootSessionId??selectedSummary?.rootSessionId}>
+              <div className="assistant"><b className="mark" aria-hidden="true">↗</b><div className="assistant-body">
+                <div className="byline"><strong>TradingAgents</strong>{verifiedRunId&&<span className="muted">运行 {verifiedRunId}</span>}</div>
+                {!runId?<h1>开始一轮投研</h1>:<p className="status-copy" role="status" data-status={currentStatus}>{runError&&selectedRun?'上次确认：':''}{currentStatus?statusLabel(selectedRun?.outcome??currentStatus):'正在向宿主读取运行记录'}</p>}
+                {!runId&&<p className="muted">输入标的、数据截至日期和问题。研究按四个阶段展开，结论可追溯到证据。</p>}
+                {runError&&<p className="muted" role="status">回读中断：{runError}{lastSync?' · 上次成功 '+lastSync:''}。不会重新提交。<button onClick={()=>setReadEpoch(x=>x+1)}>回读</button></p>}
+                {runId&&(chart&&chart.symbol===chartSymbol&&chart.asOf===chartDate?<Chart value={chart}/>:<p className="chart-notice">行情预览 · 未获得可展示的授权行情。</p>)}
+                <nav className="phases" aria-label="研究阶段">
+                  {stages.map((stage,i)=>{
+                    const native=selectedRun?.tasks?.find(task=>task.title===nativeTitles[stage.id])
+                    const status=native?.status
+                    return <button key={stage.id} data-stage={stage.id} data-native-current={phase===stage.id} aria-pressed={activeStage===stage.id} disabled={!selectedRun} onClick={e=>activeStage===stage.id?closeRail():openRail({kind:'stage',stage:stage.id},e.currentTarget)}>
+                      <span className="index">0{i+1}</span><strong>{stage.name}</strong>
+                      <span className="phase-status"><i className={stateDot(status??'pending')}/>{stage.id==='analyst'&&roster.length?`已完成 ${done}/${roster.length} 席`:status?statusLabel(status):'待宿主确认'}</span>
+                      <span className="phase-meta">{stage.id==='analyst'&&roster.length?[live?`${live} 席进行中`:'',pending?`${pending} 席等待`:''].filter(Boolean).join(' · '):null}</span><span aria-hidden="true">↗</span>
+                    </button>
+                  })}
+                </nav>
+                {!!selectedRun?.timeline?.length&&<details className="receipts"><summary>宿主时间线</summary><ol>{selectedRun.timeline.map(e=><li key={e.id}><time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time> · {eventNames[e.kind]??e.kind}{e.role?' · '+(roleLabels[e.role]??e.role):''}</li>)}</ol></details>}
+                {report&&selectedRun?.stage==='complete'&&selectedRun.status==='completed'&&<section className="finished" data-published-report><p className="eyebrow">已发布 · {statusLabel(report.outcome)}</p><h2>研究报告</h2>{publication(report.synthesis)}{publication(report.risk)}</section>}
+              </div></div>
+            </section>
+          </div>
+        </div>
+        <div className="composer"><div className="composer-inner">
+          {(uncertain||submitError)&&<div role="alert" className="feedback"><strong>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong><p>{submitError}{uncertain?' 不会自动重提。':''}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
+          <form onSubmit={submit}>
+            {!waiting&&<div className="fields"><label>标的<input value={symbol} onChange={e=>setSymbol(e.target.value)} required maxLength={24} placeholder="000001.SZ"/></label><label>数据截至<input value={asOf} onChange={e=>setAsOf(e.target.value)} type="date" required/></label></div>}
+            <div className="send-line"><label className="question-input"><span className="sr-only">研究问题</span><textarea placeholder={waiting?'等待本轮研究回执…':'输入研究问题…'} value={waiting?'':question} disabled={waiting} onChange={e=>setQuestion(e.target.value)} required maxLength={500}/></label><button type="submit" aria-label="发起研究" title="发起研究" disabled={!host||busy||waiting||!!uncertain}>↑</button></div>
+            <p className="muted">{busy?'正在向宿主提交…':host?'只做研究，不执行交易':'宿主投研服务未连接'}</p>
+          </form>
+          <p className="footer">TradingAgents · 证据可追溯</p>
         </div></div>
-      </section>
-      {selectedRun&&!!selectedRun.tasks?.length&&<section className="panel"><h2>宿主任务</h2><ul className="task-list">{selectedRun.tasks.map(task=><li key={task.id}>{task.title} · {statusLabel(task.status)}</li>)}</ul></section>}
-      {selectedRun&&<section className="panel"><h2>研究结果</h2>
-        {judgment?<div className="phase-products">
-          {synthesis&&<article className="product"><h3>研究综合</h3><p className="report">{synthesis.text}</p>{evidenceLinks(synthesis.evidenceIds)}</article>}
-          <article className="product"><h3>风险复核{selectedRun.outcome?' · '+statusLabel(selectedRun.outcome):''}</h3>
-            <p className="report">{judgment.text}</p>{evidenceLinks(judgment.evidenceIds)}
-          </article></div> :
-          <p>{isActive(selectedRun.status)?'研究尚未发布，不能当作完整结论。':'没有可展示的已发布研究报告。'}</p>}
-      </section>}
-      {selectedRun&&<section className="panel"><h2>证据索引</h2>
-        {selectedRun.evidence?.length?<div className="row">{selectedRun.evidence.map(evidence=><button key={evidence.id} data-evidence-id={evidence.id} onClick={event=>openDrawer('evidence',event.currentTarget,evidence.id)}>{evidence.id}</button>)}</div>:<p className="muted">此运行暂无已授权的证据摘要。</p>}
-      </section>}
-      <footer>仅展示授权的投研结果，不提供交易执行。</footer>
-    </div></main>
-    <dialog className="inspect" ref={dialog} aria-labelledby="ta-drawer-title" onClose={()=>opener.current?.focus()} onCancel={event=>{event.preventDefault();setDrawer(null)}}>
-      <div className="drawer-head"><h2 id="ta-drawer-title">{drawerKind==='history'?'运行历史':'证据详情'}</h2><button ref={drawerClose} onClick={()=>setDrawer(null)}>关闭</button></div>
-      {drawerKind==='history'? <>
-        <div className="row history-tools"><p className="muted">从宿主查看研究回执</p><button onClick={()=>setReadEpoch(x=>x+1)} disabled={!host}>刷新</button></div>
-        {listError && <p role="status" className="muted">运行历史暂不可用：{listError}</p>}
-        {runs.map(item=>{
-          const state=historyDisplayState(item,selectedRun,!runError)
-          return <button className="run" data-run-id={item.runId} key={item.runId} aria-pressed={item.runId===runId} onClick={()=>{setRunId(item.runId);setDrawer(null)}}>
-            <strong>{item.symbol||item.runId}</strong> <span>{state.isReceipt?'上次回执：':''}{statusLabel(state.status)}</span><small>{[item.runId,item.asOf].filter(Boolean).join(' · ')}</small>
-          </button>
-        })}
-        {!runs.length&&!listError&&<p className="muted">{host?'暂未收到宿主的运行列表。':'宿主投研服务未连接。'}</p>}
-      </>:<>{detail?<><h3>{detail.id}</h3><p className="report">{detail.summary}</p></>:<p className="muted">此回执中没有可展示的证据摘要。</p>}</>}
-    </dialog>
+      </main>
+      {rail&&<><div className="sheet-shade" aria-hidden="true" onClick={closeRail}/><aside className="detail-rail" ref={railRef} role={narrow?'dialog':undefined} aria-modal={narrow||undefined} aria-labelledby={titleId}>
+        <div className="rail-top"><small className="eyebrow">{rail.kind==='history'?'投研工作台':`阶段详情 / 0${stageIndex(rail.stage)+1}`}</small><button ref={closeButton} aria-label="关闭详情" onClick={closeRail}>×</button></div>
+        {rail.kind==='history'?<>
+          <h2 id={titleId}>运行历史</h2><button className="subtle" onClick={()=>setReadEpoch(x=>x+1)} disabled={!host}>刷新历史</button>
+          {listError&&<p className="muted" role="status">运行历史暂不可用：{listError}</p>}
+          {runs.map(item=>{
+            const state=historyDisplayState(item,selectedRun,!runError)
+            return <button className="history-row" key={item.runId} data-run-id={item.runId} aria-pressed={item.runId===runId} onClick={()=>{setRunId(item.runId);closeRail()}}><strong>{item.symbol??item.runId}</strong><span>{state.isReceipt?'上次回执：':''}{statusLabel(state.status)}</span><small>{item.asOf} · {item.runId}</small></button>
+          })}
+          {!runs.length&&!listError&&<p className="muted">尚未收到宿主的运行记录。</p>}
+        </>:<div className="detail-content" key={rail.evidenceId??rail.role??rail.stage}>
+          {(rail.role||rail.evidenceId)&&<button ref={backButton} className="subtle" onClick={backRail}>‹ {rail.evidenceId?'返回详情':'返回席位'}</button>}
+          {detail?<><h2 id={titleId}>证据 {detail.id}</h2><p className="report">{detail.summary}</p></>:activeRole?<>
+            <h2 id={titleId}><RoleIcon role={activeRole.role}/>{roleLabels[activeRole.role]??activeRole.role}</h2>
+            <p className="badge">{statusLabel(activeRole.status)}</p>
+            {publications.length?publications.map(publication):<p className="muted">这席尚无可展示的已发布材料。</p>}
+          </>:<>
+            <h2 id={titleId}>{stageNames[rail.stage]}</h2>
+            {rail.stage==='analyst'&&roster.length>0?<><p className="badge">已完成 {done}/{roster.length} 席</p><span className="muted"> 本轮启用 {roster.length} 席</span>
+              <div className="role-list">{roster.map(seat=><button key={seat.role} data-role={seat.role} onClick={e=>{nestedOpener.current=e.currentTarget;setRail({...rail,role:seat.role})}}>
+                <RoleIcon role={seat.role}/><strong>{roleLabels[seat.role]??seat.role}</strong><small className="phase-status"><i className={stateDot(seat.status)}/>{statusLabel(seat.status)}</small><span aria-hidden="true">›</span>
+              </button>)}</div></>:publications.length?publications.map(publication):<p className="muted">尚无此阶段可展示的已发布材料。</p>}
+          </>}
+          {waiting&&<p className="rail-note muted">运行尚未结束，此详情不会随回执跳转。</p>}
+        </div>}
+      </aside></>}
+    </div>
   </div>
 }
-
 export default TradingTerminal

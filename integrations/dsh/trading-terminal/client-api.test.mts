@@ -66,3 +66,31 @@ test('decoded host list and read promote only matching fresh history status',asy
   assert.deepEqual(historyDisplayState(row,{...completed,runId:'r2'},true),{status:'queued',isReceipt:true})
   assert.deepEqual(historyDisplayState(row,{...completed,rootSessionId:'root2'},true),{status:'queued',isReceipt:true})
 })
+
+test('reads only run-scoped authorized market series, selected seats and native timeline',async()=>{
+  const view={...first,symbol:'000001.SZ',asOf:'2026-01-05',researchQuestion:'What can we verify?',status:'running',stage:'analyst',
+    chart:{symbol:'000001.SZ',asOf:'2026-01-05',source:'TEST_DATA',adjustment:'unadjusted',bars:[{date:'2026-01-05',open:2,high:3,low:1,close:2,volume:7}]},
+    analysts:[{role:'smart_money_analyst',taskId:'t1',status:'in_progress',revision:3}],
+    timeline:[{id:'1',kind:'role_claimed',at:'2026-01-05T00:00:00Z',taskId:'t1'},{id:'2',kind:'queued',at:'bad-time'}]}
+  const get=async(raw:unknown)=>createTerminalHost(async()=>read({ok:true,view:raw})).read('run-one')
+  const run=await get(view)
+  assert.equal(run?.chart?.source,'TEST_DATA')
+  assert.equal(run?.researchQuestion,view.researchQuestion)
+  assert.deepEqual(run?.analysts,view.analysts)
+  assert.equal(run?.timeline?.length,1)
+  assert.equal((await get({...view,chart:{...view.chart,asOf:'2026-01-04'}}))?.chart,null)
+  assert.equal((await get({...view,chart:{...view.chart,bars:[{...view.chart.bars[0],date:'2026-01-06'}]}}))?.chart,null)
+})
+
+test('final reply requires settled status, canonical published products and matching evidence',async()=>{
+  const synthesis={kind:'published',stage:'research',role:'research_manager',title:'Research',text:'Verified synthesis',revision:1,evidenceIds:['E1']}
+  const risk={...synthesis,stage:'risk',role:'risk_judge',title:'Risk',text:'Verified judgment'}
+  const view={...first,status:'completed',stage:'complete',outcome:'rejected',evidence:[{id:'E1',summary:'Authorized'}],
+    products:[synthesis,risk],report:{kind:'published',outcome:'rejected',synthesis,risk}}
+  const get=async(raw:unknown)=>createTerminalHost(async()=>read({ok:true,view:raw})).read('run-one')
+  assert.equal((await get(view))?.report?.risk.text,risk.text)
+  for(const next of [{status:'running'},{products:[synthesis]},{outcome:'approved_for_research'},
+    {report:{...view.report,risk:{...risk,evidenceIds:['UNAUTHORIZED']}}}]){
+    assert.equal((await get({...view,...next}))?.report,null)
+  }
+})

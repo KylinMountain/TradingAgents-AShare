@@ -13,6 +13,7 @@
     "host.mjs",
     "cordis.patch.yml",
     "lib/client.js",
+    "LUCIDE-LICENSE.txt",
     "research-host.mjs",
     "lib/cordis.patch.yml",
     "research-scope.mjs",

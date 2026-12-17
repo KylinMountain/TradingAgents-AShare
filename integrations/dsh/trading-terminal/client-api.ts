@@ -1,4 +1,4 @@
-import type { TerminalHost, TerminalReceipt, TerminalRun, TerminalProduct } from './TradingTerminal'
+import type { TerminalHost, TerminalReceipt, TerminalRun, TerminalProduct, TerminalChart, ChartBar } from './TradingTerminal'
 
 const endpoint = '/api/tradingagents/research'
 const messages: Record<string,string> = {
@@ -29,6 +29,23 @@ const nonempty=(value:unknown):value is string=>typeof value==='string'&&value.l
 const object=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null
 const stringValue=(value:unknown)=>typeof value==='string'?value:undefined
 const strings=(value:unknown):string[]=>Array.isArray(value)?value.filter((item):item is string=>typeof item==='string'):[]
+const revisionValue=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0?value:undefined
+function parseChart(raw:unknown,symbol:unknown,asOf:unknown):TerminalChart|null{
+  const chart=object(raw)
+  if(!chart||!nonempty(symbol)||!nonempty(asOf)||chart.symbol!==symbol||chart.asOf!==asOf||
+    !nonempty(chart.source)||!nonempty(chart.adjustment)||!['unadjusted','qfq','hfq'].includes(chart.adjustment)||
+    !Array.isArray(chart.bars)||!chart.bars.length||chart.bars.length>300)return null
+  const bars:ChartBar[]=[]
+  for(const item of chart.bars){
+    const b=object(item)
+    if(!b||typeof b.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(b.date)||b.date>asOf||b.date<=(bars.at(-1)?.date??''))return null
+    const {date,open,high,low,close,volume}=b
+    if(typeof open!=='number'||typeof high!=='number'||typeof low!=='number'||typeof close!=='number'||typeof volume!=='number'||
+      ![open,high,low,close,volume].every(Number.isFinite)||low<=0||low>Math.min(open,close)||high<Math.max(open,close)||volume<0)return null
+    bars.push({date,open,high,low,close,volume})
+  }
+  return {symbol,asOf,source:chart.source,adjustment:chart.adjustment,bars}
+}
 function parseRun(raw: unknown, runId:string):TerminalRun{
   const v=object(raw)
   if(!v||v.runId!==runId||typeof v.status!=='string')throw Error('宿主返回了无法核实的运行信息。')
@@ -37,19 +54,35 @@ function parseRun(raw: unknown, runId:string):TerminalRun{
     return e&&nonempty(e.id)&&typeof e.summary==='string'?[{id:e.id,summary:e.summary}]:[]
   }):[]
   const exactEvidenceIds=new Set(evidence.map(item=>item.id))
-  const products=Array.isArray(v.products)?v.products.flatMap(item=>{
+  const published=(item:unknown):TerminalProduct[]=>{
     const row=object(item)
     if(!row||row.kind!=='published'||typeof row.title!=='string'||!row.title.trim()||
       typeof row.text!=='string'||!row.text.trim()||
       !['analyst','research','trader','risk'].includes(String(row.stage)))return []
     const references=strings(row.evidenceIds)
     if(!references.length||references.some(id=>!exactEvidenceIds.has(id)))return []
-    const revision=typeof row.revision==='number'&&Number.isSafeInteger(row.revision)&&row.revision>0?row.revision:undefined
     return [{stage:row.stage as TerminalProduct['stage'],title:row.title,text:row.text,
-      evidenceIds:[...new Set(references)],role:stringValue(row.role),revision}]
+      evidenceIds:[...new Set(references)],role:stringValue(row.role),revision:revisionValue(row.revision)}]
+  }
+  const products=Array.isArray(v.products)?v.products.flatMap(published):[]
+  const rawReport=object(v.report)
+  const synthesis=published(rawReport?.synthesis)[0], risk=published(rawReport?.risk)[0]
+  const sameProduct=(product:TerminalProduct)=>products.some(candidate=>candidate.stage===product.stage&&candidate.role===product.role&&
+    candidate.revision===product.revision&&candidate.title===product.title&&candidate.text===product.text&&
+    candidate.evidenceIds.length===product.evidenceIds.length&&candidate.evidenceIds.every((id,index)=>id===product.evidenceIds[index]))
+  const report=v.stage==='complete'&&v.status==='completed'&&rawReport?.kind==='published'&&
+    typeof v.outcome==='string'&&rawReport.outcome===v.outcome&&['approved_for_research','rejected','revision_exhausted'].includes(v.outcome)&&
+    synthesis?.stage==='research'&&synthesis.role==='research_manager'&&risk?.stage==='risk'&&risk.role==='risk_judge'&&sameProduct(synthesis)&&sameProduct(risk)
+    ?{kind:'published' as const,synthesis,risk,outcome:v.outcome}:null
+  const analysts=Array.isArray(v.analysts)?v.analysts.flatMap(item=>{
+    const row=object(item)
+    return row&&nonempty(row.role)&&nonempty(row.status)?[{role:row.role,status:row.status,taskId:stringValue(row.taskId),revision:revisionValue(row.revision)}]:[]
   }):[]
-  const reports=object(v.reports)
-  const judgment=object(reports?.judgment)
+  const timeline=Array.isArray(v.timeline)?v.timeline.flatMap(item=>{
+    const row=object(item)
+    return row&&nonempty(row.id)&&nonempty(row.kind)&&nonempty(row.at)&&Number.isFinite(Date.parse(row.at))
+      ?[{id:row.id,kind:row.kind,at:row.at,taskId:stringValue(row.taskId),stage:stringValue(row.stage),role:stringValue(row.role)}]:[]
+  }):[]
   const tasks=Array.isArray(v.tasks)?v.tasks.flatMap(item=>{
     const t=object(item)
     return t&&nonempty(t.id)&&typeof t.title==='string'&&typeof t.status==='string'&&typeof t.revision==='number'?
@@ -57,9 +90,7 @@ function parseRun(raw: unknown, runId:string):TerminalRun{
   }):[]
   return {runId,rootSessionId:stringValue(v.rootSessionId),symbol:stringValue(v.symbol),asOf:stringValue(v.asOf),status:v.status,outcome:stringValue(v.outcome),stage:stringValue(v.stage)??'unknown',
     evidenceVersion:stringValue(v.evidenceVersion),pendingRoles:strings(v.pendingRoles),evidence,products,tasks,
-    reports:reports?.kind==='published'&&judgment&&typeof judgment.text==='string'&&typeof judgment.verdict==='string'
-      ?{kind:'published',judgment:{verdict:judgment.verdict,text:judgment.text,evidenceIds:strings(judgment.evidenceIds)}}
-      :{kind:'not_published'},
+    report, analysts, timeline, researchQuestion:stringValue(v.researchQuestion),chart:parseChart(v.chart,v.symbol,v.asOf),
   }
 }
 
