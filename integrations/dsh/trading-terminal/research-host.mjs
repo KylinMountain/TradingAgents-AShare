@@ -72,13 +72,33 @@ function receipt(row) {
 function failure(row,code) {
   return {ok:false,code,retrySafe:false,receipt:receipt({...row,status:'starting'})}
 }
-async function readJson(path, max) {
+async function readText(path, max) {
   const file=await open(path,'r')
   try {
     const info=await file.stat()
     if (!info.isFile() || info.size > max) throw Error('invalid input file')
-    return JSON.parse(await file.readFile('utf8'))
+    return await file.readFile('utf8')
   } finally { await file.close() }
+}
+const readJson=async(path,max)=>JSON.parse(await readText(path,max))
+export function parseLocalDailyCsv(raw){
+  const lines=raw.replace(/^\uFEFF/,'').split(/\r?\n/).map(line=>line.trim())
+    .filter(line=>line&&!line.startsWith('#'))
+  const header=lines.shift()?.split(',').map(value=>value.trim())
+  const names=['Date','Open','High','Low','Close','Volume']
+  if(!header||new Set(header).size!==header.length||!names.every(name=>header.includes(name))||
+    !lines.length||lines.length>300)return undefined
+  const indices=names.map(name=>header.indexOf(name))
+  const bars=[]
+  for(const line of lines){
+    const fields=line.split(',').map(value=>value.trim())
+    if(fields.length!==header.length)return undefined
+    const [date,...numbers]=indices.map(index=>fields[index])
+    if(!validDate(date)||numbers.some(value=>!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(value)))return undefined
+    const [open,high,low,close,volume]=numbers.map(Number)
+    bars.push({date,open,high,low,close,volume})
+  }
+  return bars.sort((a,b)=>a.date.localeCompare(b.date))
 }
 const dataPath='/api/tradingagents/data'
 const maxPacket=48_000
@@ -163,6 +183,17 @@ function createDataStore(config){
     if(value?.action==='sync'&&Object.keys(value).length===1){
       if(!sourceConfigured)return fail('SOURCE_NOT_CONFIGURED')
       try{raw=await readJson(config.evidenceFile,maxPacket)}catch{return fail('SOURCE_UNAVAILABLE')}
+      if(config.legacyChartCsvFile!==undefined){
+        if(typeof config.legacyChartCsvFile!=='string'||!isAbsolute(config.legacyChartCsvFile))
+          return fail('SOURCE_NOT_CONFIGURED')
+        let bars
+        try{bars=parseLocalDailyCsv(await readText(config.legacyChartCsvFile,maxPacket))}
+        catch{return fail('SOURCE_UNAVAILABLE')}
+        // Only fill an explicitly identified chart. Never trust requested paths,
+        // guess the symbol/adjustment, or overwrite a complete JSON chart.
+        if(!bars||!raw?.chart||Object.keys(raw.chart).sort().join()!=='adjustment,asOf,source,symbol')return fail('INVALID_PACKET')
+        raw={...raw,chart:{...raw.chart,bars}}
+      }
       source='operator'
     }else if(value?.action==='import'&&Object.keys(value).sort().join()==='action,packet'){
       raw=value.packet;source='import'

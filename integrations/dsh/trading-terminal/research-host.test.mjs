@@ -292,3 +292,41 @@ test('owner data catalog survives cold reopen and never changes admitted run evi
   assert.notEqual(a.receipt.evidenceVersion,b.receipt.evidenceVersion)
   assert.equal(order.filter(row=>row[0]==='prompt').length,2)
 })
+
+test('manual sync independently accepts only the configured local daily export',async t=>{
+  const {ctx,config,order}=await fixture(t)
+  const metadata={...chart};delete metadata.bars
+  const packet={symbol:request.symbol,asOf:request.asOf,version:'legacy-local-01',
+    items:[{id:'source1',summary:'Synthetic authorized local copy'}],chart:metadata}
+  const path=join(config.receiptDirectory,'..','daily.csv')
+  config.legacyChartCsvFile=path
+  await writeFile(config.evidenceFile,JSON.stringify(packet))
+  const header='Date,Open,High,Low,Close,Volume'
+  const good=header+'\n2026-01-05,12,14,11,13,1300'
+  await writeFile(path,good)
+  let route
+  ctx.webServer={register(r){if(r.path.endsWith('/data'))route=r}}
+  mountResearchRoute(ctx,config)
+  async function send(payload){
+    const req={method:payload?'POST':'GET',headers:{'content-type':'application/json'},
+      async *[Symbol.asyncIterator](){yield JSON.stringify(payload)}}
+    const res={writeHead(){},end(str){this.body=JSON.parse(str)}}
+    await route.handler(req,res,{principal:{kind:'owner'}})
+    return res.body
+  }
+  const first=await send({action:'sync'})
+  assert.ok(first.latest.hasChart)
+  assert.equal(first.snapshots.length,1)
+  const service=createResearchService(ctx,config)
+  assert.deepEqual(await service.chart(request.symbol,request.asOf),chart)
+  assert.equal((await send({action:'sync',path:'/somewhere/else'})).code,'INVALID_INPUT')
+  for(const wrong of [good+'\n2026-01-05,12,14,11,13,1300',
+    header+'\n2026-01-06,12,14,11,13,1300',
+    header+'\n2026-01-05,12,10,11,13,1300']){
+    await writeFile(path,wrong)
+    assert.equal((await send({action:'sync'})).code,'INVALID_PACKET')
+    assert.equal((await send()).latest.sha256,first.latest.sha256)
+    assert.deepEqual(await service.chart(request.symbol,request.asOf),chart)
+  }
+  assert.deepEqual(order,[])
+})
