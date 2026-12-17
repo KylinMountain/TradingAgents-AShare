@@ -6,16 +6,35 @@
   "exports": {
     ".": "./host.mjs",
     "./client": "./lib/client.js",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./research-scope": "./research-scope.mjs"
   },
-  "files": ["host.mjs", "cordis.patch.yml", "lib/client.js"],
-  "engines": {"dsh": ">=0.3.0-rc.2 <0.4.0"},
+  "files": [
+    "host.mjs",
+    "cordis.patch.yml",
+    "lib/client.js",
+    "research-host.mjs",
+    "lib/cordis.patch.yml",
+    "research-scope.mjs",
+    "lib/run-products.mjs"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
+  },
   "dsh": {
-    "bundle": {"patch": "./cordis.patch.yml"},
+    "bundle": {
+      "patch": "./lib/cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-api-session-controller", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
     }
   },
-  "scripts": {"build": "node build-client.mjs"}
+  "scripts": {
+    "build": "node build-client.mjs"
+  }
 }

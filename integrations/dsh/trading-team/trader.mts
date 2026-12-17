@@ -20,10 +20,10 @@ export const TRADER_ROLE = {
 } as const satisfies RoleSpec
 
 export type ProposalRef = Readonly<{ runId: string; evidenceVersion: string; revision: number }>
-export type ProposalScope = ProposalRef & Readonly<{ evidenceIds: readonly string[] }>
+export type ProposalScope = ProposalRef & Readonly<{ evidenceIds: readonly string[]; symbol?: string }>
 export type ResearchProposal = Readonly<{
   ref: ProposalRef
-  symbol: 'SYNTH'
+  symbol: string
   evidenceIds: readonly string[]
   evaluation: 'supported' | 'challenged' | 'inconclusive'
   summary: string
@@ -76,7 +76,10 @@ export function assertCurrentProposalRef(input: unknown, current: ProposalRef): 
 export function validateResearchProposal(input: unknown, scope: ProposalScope): ResearchProposal {
   const proposal = requireRecord(input, proposalKeys)
   const ref = assertCurrentProposalRef(proposal.ref, scope)
-  if (proposal.symbol !== 'SYNTH') throw new Error('First-stage proposals allow only SYNTH')
+  const symbol = scope.symbol ?? 'SYNTH'
+  if (!limitedText(symbol, 32) || proposal.symbol !== symbol) {
+    throw new Error(scope.symbol === undefined ? 'First-stage proposals allow only SYNTH' : 'Proposal symbol does not match the frozen run')
+  }
   const { evaluation, summary } = proposal
   if (evaluation !== 'supported' && evaluation !== 'challenged' && evaluation !== 'inconclusive') {
     throw new Error('Invalid research evaluation')
@@ -91,7 +94,7 @@ export function validateResearchProposal(input: unknown, scope: ProposalScope): 
   const assumptions = requireTexts(proposal.assumptions, 8, 512)
   const invalidators = requireTexts(proposal.invalidators, 8, 512)
   return Object.freeze({
-    ref, symbol: 'SYNTH', evaluation, summary,
+    ref, symbol, evaluation, summary,
     evidenceIds: Object.freeze(evidenceIds),
     assumptions: Object.freeze(assumptions),
     invalidators: Object.freeze(invalidators),

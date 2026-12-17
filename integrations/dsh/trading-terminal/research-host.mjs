@@ -1,0 +1,357 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, open, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
+
+export const researchPath = '/api/tradingagents/research'
+const requestIdPattern = /^[a-zA-Z0-9_-]{12,128}$/
+const runPattern = /^ta-[0-9a-f]{32}$/
+const coordinator = 'ta-coordinator'
+const stages = Object.freeze(['Analysis', 'Research', 'Proposal', 'Risk review'])
+const stageNames={analyst:stages[0],research:stages[1],trader:stages[2],risk:stages[3]}
+const owner='dsh-owner'
+const knownRoles=new Set(['market_analyst','social_media_analyst','news_analyst','fundamentals_analyst','macro_analyst',
+  'smart_money_analyst','volume_price_analyst','bull_researcher','bear_researcher','research_manager','trader',
+  'aggressive_analyst','neutral_analyst','conservative_analyst','risk_judge'])
+function projectProducts(run) {
+  return run.receipts.map(({assignment,product})=>{
+    const proposal=product.kind==='proposal'?product.proposal:undefined
+    const text=proposal ? proposal.summary : product.text
+    return {kind:'published',stage:assignment.stage,role:assignment.role,
+      title:assignment.role,revision:assignment.revision,text,evidenceIds:proposal?.evidenceIds??product.evidenceIds}
+  })
+}
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const sourceUnavailable = code => ({ok:false,code,retrySafe:true})
+
+export function validateRequest(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).sort().join() !== 'asOf,question,requestId,symbol') return undefined
+  const { requestId, symbol, asOf, question } = value
+  if (typeof requestId !== 'string' || !requestIdPattern.test(requestId)
+    || typeof symbol !== 'string' || !/^[0-9]{6}\.(SH|SZ|BJ)$/.test(symbol)
+    || typeof asOf !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(asOf)
+    || typeof question !== 'string' || !question.trim() || question.length > 1000) return undefined
+  const date = new Date(asOf)
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10)!==asOf) return undefined
+  return {requestId,symbol,asOf,question:question.trim()}
+}
+function receipt(row) {
+  const {runId,rootSessionId,requestId,evidenceVersion,status,symbol,asOf}=row
+  return {runId,rootSessionId,requestId,evidenceVersion,status,symbol,asOf}
+}
+function failure(row,code) {
+  return {ok:false,code,retrySafe:false,receipt:receipt({...row,status:'starting'})}
+}
+async function readJson(path, max) {
+  const file=await open(path,'r')
+  try {
+    const info=await file.stat()
+    if (!info.isFile() || info.size > max) throw Error('invalid input file')
+    return JSON.parse(await file.readFile('utf8'))
+  } finally { await file.close() }
+}
+/** The file is selected by a local Host operator, never named by the browser. */
+async function evidenceFor(config,input) {
+  if (typeof config.evidenceFile !== 'string' || !isAbsolute(config.evidenceFile)) return undefined
+  let evidence
+  try { evidence=await readJson(config.evidenceFile,48_000) } catch { return undefined }
+  if (evidence?.symbol!==input.symbol || evidence.asOf!==input.asOf
+    || typeof evidence.version!=='string' || !requestIdPattern.test(evidence.version)
+    || !Array.isArray(evidence.items) || !evidence.items.length || evidence.items.length>50) return undefined
+  const ids=new Set()
+  const items=[]
+  for(const item of evidence.items) {
+    if(typeof item?.id!=='string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(item.id) || ids.has(item.id)
+      ||typeof item.summary!=='string' || !item.summary.trim() || item.summary.length>1200) return undefined
+    ids.add(item.id)
+    items.push({id:item.id,summary:item.summary})
+  }
+  return {symbol:input.symbol,asOf:input.asOf,version:evidence.version,items}
+}
+async function permittedNativeModel(ctx,config) {
+  const selected=ctx.agentDefaultModel?.currentSelection()
+  if (!selected || selected.provider!==config.allowedProvider || selected.model!==config.allowedModel) return false
+  if(typeof config.credentialRef!=='string' || !/^[A-Z_][A-Z0-9_]{1,99}$/.test(config.credentialRef)) return false
+  if(!ctx.llm.listProviders().some(provider=>provider.id===selected.provider)) return false
+  return (await ctx.get('credentials')?.describe(config.credentialRef))?.configured===true
+}
+function encodeRequest(row,input,evidence) {
+  return JSON.stringify({runId:row.runId,rootSessionId:row.rootSessionId,
+    evidenceVersion:row.evidenceVersion,symbol:row.symbol,asOf:row.asOf,question:input.question,evidence})
+}
+function makeStore(dir) {
+  const path=id=>join(dir,id+'.json')
+  return {
+    async init(){await mkdir(dir,{mode:0o700,recursive:true})},
+    async read(id) {
+      try { return await readJson(path(id),1_048_576) } catch(error) {
+        if(error?.code==='ENOENT')return undefined
+        throw error
+      }
+    },
+    async reserve(id,row){
+      // Exclusive reservation also prevents a second Host process reissuing
+      // a start whose Session or prompt delivery became unconfirmed.
+      try {await writeFile(path(id),JSON.stringify(row),{flag:'wx',mode:0o600,flush:true});return true}
+      catch(error){if(error?.code==='EEXIST')return false;throw error}
+    },
+    async write(id,row){
+      const temp=path(id)+'.'+randomUUID()+'.tmp'
+      await writeFile(temp,JSON.stringify(row),{flag:'wx',mode:0o600,flush:true})
+      await rename(temp,path(id))
+    },
+    async all() {
+      const entries=(await readdir(dir)).filter(name=>/^ta-[0-9a-f]{32}\.json$/.test(name))
+      return Promise.all(entries.map(name=>this.read(name.slice(0,-5))))
+    },
+  }
+}
+
+export function createResearchService(ctx,config={}, {authorizeModel=permittedNativeModel,domain}={}) {
+  const dir=config.receiptDirectory
+  const store=typeof dir==='string' && isAbsolute(dir) ? makeStore(dir) : undefined
+  const ready=()=>store?.init()
+  const active=new Set()
+  const starting=new Map()
+  const replay=(row,input)=>{
+    if(row.inputFingerprint!==hash(input))return {ok:false,code:'REQUEST_ID_CONFLICT',retrySafe:false}
+    return ['queued','completed'].includes(row.status) ? {ok:true,receipt:receipt(row)} : failure(row,'START_RECONCILIATION_NEEDED')
+  }
+  return {
+    async start(raw) {
+      const input=validateRequest(raw)
+      if(!input)return sourceUnavailable('INVALID_INPUT')
+      if(!store)return sourceUnavailable('RECEIPT_STORE_UNCONFIGURED')
+      await ready()
+      const runId='ta-'+hash(input.requestId).slice(0,32)
+      const existing=await store.read(runId)
+      if(existing)return replay(existing,input)
+      const evidence=await evidenceFor(config,input)
+      if(!evidence)return sourceUnavailable('EVIDENCE_UNAVAILABLE')
+      if(!await authorizeModel(ctx,config))return sourceUnavailable('AUTHORIZED_MODEL_UNAVAILABLE')
+      const run=domain?await domain.openRun(owner,{runId,symbol:input.symbol,asOf:input.asOf},{
+        read:async()=>({version:evidence.version,items:evidence.items}),
+      }):undefined
+      const row={...input, question:undefined, inputFingerprint:hash(input),runId,
+        rootSessionId:randomUUID(),evidenceVersion:run?.evidenceVersion??hash(evidence),status:'starting',run,stageTasks:{},roleTasks:{}}
+      if(!await store.reserve(runId,row))return replay(await store.read(runId),input)
+      let settleStart
+      starting.set(runId,new Promise(resolve=>{settleStart=resolve}))
+      try {
+        const result=await ctx.sessionController.create({
+          sessionId:row.rootSessionId,agentPreset:coordinator,
+          ...(typeof config.workspaceRoot==='string'&&isAbsolute(config.workspaceRoot)?{cwd:config.workspaceRoot}:{}),
+        })
+        if(result.sessionId!==row.rootSessionId || result.agentPreset!==coordinator) throw Error('native session identity mismatch')
+        const root=ctx.agents.get(row.rootSessionId)
+        if(!root)throw Error('missing native root')
+        const actual = root.model.current()
+        const selected = ctx.agentDefaultModel.currentSelection()
+        if(actual?.provider!==selected.provider || actual.model!==selected.model
+          || !await authorizeModel(ctx,config)) throw Error('native route changed before admission')
+        await ctx.agentTeams.setEnabled(root,true)
+        let prior
+        for(const subject of stages) {
+          prior=await ctx.agentTeams.createTask(root,{subject,description:'TA '+runId,blockedBy:prior?[prior.id]:[]})
+          row.stageTasks[subject]=prior.id
+        }
+        // The first model call may be immediate after enqueue. Persist the
+        // trusted run/root/evidence binding first so the root tool can use it.
+        await store.write(runId,row)
+        // The native Agent owns enqueue/step execution; this is not a second
+        // run loop. The browser never chooses a provider or identifies peers.
+        const accepted=await ctx.sessionController.prompt({sessionId:row.rootSessionId,requestId:input.requestId,mode:'queue',content:[{type:'text',text:[
+          'TradingAgents research only; no orders, real-world transactions, secret access, or outbound tools.',
+          'Use ta_research_step with this runId to hand off each role through DSH. Continue only after a successful receipt; stop on refusal. A plain response does not close any task.',
+          encodeRequest(row,input,evidence),
+        ].join('\n')}]},new AbortController().signal)
+        if(accepted?.accepted!==true)throw Error('native prompt admission unconfirmed')
+        row.status='queued'
+        await store.write(runId,row)
+        return {ok:true,receipt:receipt(row)}
+      } catch {
+        return failure(row,'START_RECONCILIATION_NEEDED')
+      } finally { starting.delete(runId);settleStart() }
+    },
+    async step(runId,root,signal) {
+      if(!store||!domain||typeof runId!=='string'||!runPattern.test(runId)||!root||
+        ctx.agents.get(root.id)!==root) throw Error('Unavailable research root')
+      await starting.get(runId)
+      if(active.has(runId))throw Error('Research step is already in progress')
+      active.add(runId)
+      try{
+        const row=await store.read(runId)
+        if(row?.rootSessionId!==root.id || row.status!=='queued' || !row.run || !ctx.agentTeams.isEnabled(root))
+          throw Error('Unavailable research root')
+        if(row.pendingChild)throw Error('Prior role receipt requires reconciliation')
+        const assignment=domain.nextAssignments(row.run)[0]
+        if(!assignment)return {status:'settled'}
+        if(!knownRoles.has(assignment.role))throw Error('Unknown research role')
+        const stageName=stageNames[assignment.stage]+(assignment.revision>1?' r'+assignment.revision:'')
+        let stageId=row.stageTasks[stageName]
+        if(!stageId&&assignment.revision===2&&(assignment.stage==='trader'||assignment.stage==='risk')){
+          const predecessor=assignment.stage==='trader'?row.stageTasks[stages[3]]:row.stageTasks[stages[2]+' r2']
+          const revision=await ctx.agentTeams.createTask(root,{subject:stageName,description:'TA '+runId,blockedBy:[predecessor]})
+          stageId=revision.id;row.stageTasks[stageName]=stageId
+        }
+        let stageTask=ctx.agentTeams.getTask(root,stageId)
+        const mutate=(agent,task,action)=>ctx.agentTeams.updateTask(agent,{
+          taskId:task.id,expectedRevision:task.revision,action,
+        })
+        if(stageTask.status==='pending')stageTask=await mutate(root,stageTask,'claim')
+        if(stageTask.status!=='in_progress')throw Error('Native stage does not admit work')
+        const roleTask=await ctx.agentTeams.createTask(root,{
+          subject:assignment.role, description:'TA '+runId+' '+assignment.key,blockedBy:[],
+        })
+        const childId=randomUUID()
+        row.roleTasks[assignment.key]={taskId:roleTask.id,role:assignment.role,childId}
+        row.pendingChild={taskId:roleTask.id,childId,role:assignment.role,key:assignment.key}
+        await store.write(runId,row)
+        let activation
+        try {
+          const productSchema=assignment.role==='trader'
+            ? 'Return exactly {"kind":"proposal","proposal":{"ref":{"runId":...,"evidenceVersion":...,"revision":...},"symbol":...,"evidenceIds":[...],"evaluation":"supported"|"challenged"|"inconclusive","summary":"...","assumptions":[...],"invalidators":[...]}}; no executable actions or order fields.'
+            : assignment.role==='risk_judge'
+              ? 'Return exactly {"kind":"judgment","verdict":"pass"|"revise"|"reject","text":"...","evidenceIds":["..."]}.'
+              : 'Return exactly {"kind":"report","text":"...","evidenceIds":["..."]}.'
+          // A phase sees admitted prior products, never other draft prompts.
+          const upstream=assignment.stage==='analyst'?[]:projectProducts(row.run)
+          activation=await ctx.subagents.startActivation({parent:root,provider:'spawn',
+            agentPreset:'ta-'+assignment.role,childId,label:assignment.role,delivery:'caller',signal,
+            prompt:[{type:'text',text:[
+              'Research only. Use the supplied evidence and consider authorized earlier outputs. Do not place orders or fetch data.',
+              productSchema,
+              JSON.stringify({assignment,symbol:row.symbol,asOf:row.asOf,evidence:row.run.evidence,upstream}),
+            ].join('\n')}],
+          })
+          if(activation.childId!==childId)throw Error('Native role identity changed')
+          const child=ctx.agents.get(childId)
+          if(!child)throw Error('Native role unavailable for task claim')
+          const claimed=await mutate(child,roleTask,'claim')
+          const settled=await activation.result
+          const output=settled.output?.filter(block=>block.type==='text')
+          if(settled.stopReason!=='completed'||output?.length!==1)throw Error('Missing native role receipt')
+          const updated=domain.acceptProduct(row.run,assignment,JSON.parse(output[0].text))
+          // Review provenance is the actual managed child, not a claimed name
+          // in its content. Persist accepted products before completing CAS.
+          row.pendingChild.validatedReceipt=updated.receipts.at(-1)
+          await store.write(runId,row)
+          await mutate(root,claimed,'complete')
+          const next=domain.nextAssignments(updated)[0]
+          // On a Trader revision the original Proposal group stays complete;
+          // revision role tasks are their own native receipts.
+          if(!next||next.stage!==assignment.stage)await mutate(root,stageTask,'complete')
+          row.run=updated
+          row.pendingChild=null
+          if(!next)row.status='completed'
+          await store.write(runId,row)
+          return {status:next?'accepted':'settled',role:assignment.role}
+        }catch(error){
+          if(activation)await activation.dispose().catch(()=>{})
+          throw error
+        }
+      }finally{active.delete(runId)}
+    },
+    async read(runId) {
+      if(!store || typeof runId!=='string' || !runPattern.test(runId))return undefined
+      await ready()
+      const row=await store.read(runId)
+      if(!row)return undefined
+      const root=ctx.agents.get(row.rootSessionId)
+      const live=root && ctx.agentTeams.isEnabled(root)?ctx.agentTeams.listTasks(root):undefined
+      let stored
+      if (!root) {
+        const nativeProjection=await ctx.sessionController.projections?.({sessionId:row.rootSessionId},new AbortController().signal)
+        if(nativeProjection?.kind==='sequenced')stored=nativeProjection.values?.agentTeam
+      }
+      const native=live ?? (stored?.enabled===true && stored.failure==null && Array.isArray(stored.tasks)?stored.tasks:[])
+      const titleById=new Map([
+        ...Object.entries(row.stageTasks??{}).map(([title,id])=>[id,title]),
+        ...Object.values(row.roleTasks??{}).map(item=>[item.taskId,item.role]),
+      ])
+      const tasks=native.flatMap(task=>titleById.has(task.id)?[{
+        id:task.id,title:titleById.get(task.id),status:task.status,revision:task.revision,
+      }]:[])
+      const completedIds=new Set(tasks.filter(task=>task.status==='completed').map(task=>task.id))
+      const view=domain&&row.run?domain.readRunProducts(owner,runId,row.run):undefined
+      const publishedRun=row.run?{...row.run,receipts:row.run.receipts.filter(
+        ({assignment})=>completedIds.has(row.roleTasks?.[assignment.key]?.taskId),
+      )}:undefined
+      const settled=view?.stage==='complete'&&!row.pendingChild&&publishedRun.receipts.length===row.run.receipts.length
+      const uncertain=(row.pendingChild&&!active.has(runId)) || (row.status==='starting'&&!starting.has(runId))
+      return {...receipt(row),status:uncertain?'reconciliation_needed':settled?'completed':tasks.some(task=>task.status==='in_progress')?'running':row.status==='completed'?'unavailable':row.status,
+        tasks,stage:view?.stage,outcome:settled?view.status:undefined,pendingRoles:view?.pendingRoles,evidence:row.run?.evidence??[],
+        products:publishedRun?projectProducts(publishedRun):[],report:null}
+
+    },
+    async recover(requestId) {
+      if(!store||typeof requestId!=='string'||!requestIdPattern.test(requestId))return undefined
+      await ready()
+      const row=await store.read('ta-'+hash(requestId).slice(0,32))
+      return row?.requestId===requestId?receipt(row):undefined
+    },
+    async list() {
+      if(!store)return []
+      await ready()
+      return (await store.all()).filter(Boolean).map(receipt)
+    },
+  }
+}
+
+function respond(res,status,body) {
+  const json=JSON.stringify(body)
+  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
+  res.end(json)
+}
+async function body(req) {
+  if(!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type']??''))return undefined
+  const chunks=[]
+  let size=0
+  for await(const chunk of req) {
+    const value=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk)
+    if((size+=value.length)>8192)return undefined
+    chunks.push(value)
+  }
+  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'))} catch {return undefined}
+}
+
+export function mountResearchRoute(ctx,config,domain) {
+  const service=createResearchService(ctx,config,{domain})
+  const disposeTool=ctx.tools?.register({
+    name:'ta_research_step',
+    description:'For an admitted TA coordinator root: dispatch one next eligible research role and return a validated native receipt.',
+    parameters:{type:'object',properties:{runId:{type:'string'}},required:['runId'],additionalProperties:false},
+    output:{schema:{type:'object',additionalProperties:true},render:(_,value)=>[{type:'text',text:JSON.stringify(value)}]},
+    async execute(args,exec) {
+      if(!args||Object.keys(args).join()!=='runId')throw Error('Invalid research step')
+      return service.step(args.runId,exec.agent,exec.signal)
+    },
+  })
+  const disposeRoute=ctx.webServer.register({kind:'exact',path:researchPath,auth:'required',async handler(req,res,peer){
+    // DSH Connection verified the credential, Host and Origin; do not
+    // accept an identity, credential, scope or route from the JSON body.
+    if(peer?.principal?.kind!=='owner')return respond(res,403,{ok:false,code:'OWNER_REQUIRED',retrySafe:false})
+    try{
+      if(req.method==='POST'){
+        const result=await service.start(await body(req))
+        return respond(res,result.ok?202:result.retrySafe?422:409,result)
+      }
+      if(req.method==='GET'){
+        const params=new URL(req.url,'http://localhost').searchParams
+        const requestId=params.get('requestId')
+        if(requestId!==null){
+          const result=await service.recover(requestId)
+          return respond(res,result?200:404,result?{ok:true,receipt:result}:{ok:false,code:'RUN_NOT_FOUND',retrySafe:false})
+        }
+        const id=params.get('runId')
+        if(id===null)return respond(res,200,{ok:true,runs:await service.list()})
+        const view=await service.read(id)
+        return respond(res,view?200:404,view?{ok:true,view}:{ok:false,code:'RUN_NOT_FOUND',retrySafe:false})
+      }
+      return respond(res,405,{ok:false,code:'METHOD_NOT_ALLOWED',retrySafe:false})
+    }catch{
+      return respond(res,503,{ok:false,code:'HOST_STATE_UNAVAILABLE',retrySafe:false})
+    }
+  }})
+  return ()=>{disposeRoute?.();disposeTool?.()}
+}
