@@ -1,7 +1,7 @@
 const dark = `color-scheme:dark;--paper:#131c21;--surface:#182229;--line:#35423f;--ink:#e9f1ed;--muted:#aabbb6;--teal:#8bd4b7;--picked:#233a34;--bubble:#26332e;--ring:#8bd4b7;--up:#ec887e;--down:#76baa4`
 export const terminalCss = `
 .ta-terminal{
-  color-scheme:light;--paper:#f8f7f2;--surface:#fdfcf8;--line:#ddded3;--ink:#18292c;--muted:#566d6d;--teal:#176f60;--picked:#e3efe6;--bubble:#ebeee4;--ring:#326f65;--up:#bb514a;--down:#287c64;
+  color-scheme:light;--paper:#fff;--surface:#fff;--line:#dce1e1;--ink:#18292c;--muted:#566d6d;--teal:#176f60;--picked:#e3efe6;--bubble:#f0f3f3;--ring:#326f65;--up:#bb514a;--down:#287c64;
   position:relative;min-width:0;height:100%;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);
   background:var(--paper);color:var(--ink);font:14px/1.55 system-ui,sans-serif;
   *{box-sizing:border-box} h1,h2,h3,p{margin:0} h1,h2,h3{font-weight:540;letter-spacing:-.02em}
