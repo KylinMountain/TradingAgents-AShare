@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -66,6 +66,20 @@ test('one request reserves one native root, admits the prompt, preserves native 
   assert.ok(!('researchQuestion' in await service.recover(request.requestId)))
   assert.ok(view.tasks.every(task=>!('description' in task)&&!('owner' in task)))
   assert.equal(order.length,7)
+})
+test('legacy queued rows with no subject require reconciliation and no replay',async t=>{
+  const {service,order,config}=await fixture(t)
+  const {receipt}=await service.start(request)
+  const path=join(config.receiptDirectory,receipt.runId+'.json')
+  const row=JSON.parse(await readFile(path,'utf8'))
+  delete row.researchQuestion;delete row.subjectFingerprint;delete row.timeline
+  await writeFile(path,JSON.stringify(row))
+  const view=await service.read(receipt.runId)
+  assert.equal(view.status,'reconciliation_needed')
+  assert.equal(view.researchQuestion,undefined)
+  assert.deepEqual(view.timeline,[])
+  assert.equal((await service.start(request)).code,'START_RECONCILIATION_NEEDED')
+  assert.equal(order.filter(item=>item[0]==='prompt').length,1)
 })
 test('uncertain native enqueue never auto-replays after reopening',async t=>{
   const {service,order,ctx,config}=await fixture(t,{promptUnconfirmed:true})
@@ -186,6 +200,13 @@ test('root stops until a same-root, claim-bound native role delivers each typed 
   assert.equal(view.products.length,started.length)
   assert.ok(view.tasks.every(task=>task.status==='completed'))
   assert.ok(view.products.every(item=>item.kind==='published'&&item.evidenceIds[0]==='source1'))
+  const judge=tasks.find(item=>item.id===view.report.risk.taskId)
+  judge.status='in_progress'
+  const unconfirmed=await service.read(receipt.runId)
+  assert.notEqual(unconfirmed.status,'completed')
+  assert.equal(unconfirmed.report,null)
+  assert.ok(!unconfirmed.products.some(item=>item.id===view.report.risk.id))
+  judge.status='completed'
   assert.deepEqual(await createResearchService(ctx,config,{domain}).recover(request.requestId),
     {...receipt,status:'completed'})
   subject='  Second question, verbatim  '
