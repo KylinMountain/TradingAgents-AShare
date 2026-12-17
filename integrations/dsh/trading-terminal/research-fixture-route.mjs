@@ -1,6 +1,8 @@
 /** Test-only adapter; omitted from the packed terminal. No provider I/O. */
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { appendFile } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 export const inject=['llm']
 const provider='ta-fixed-offline'
 const model='local-fixture'
@@ -20,15 +22,15 @@ function auditPayload(messages) {
     }
   }
 }
-function rejectedEvidence(payload) {
+function rejectedEvidence(payload,marker) {
   const evidenceIds=payload.evidence.map(item=>item.id).slice(0,1)
   const {assignment,symbol}=payload
   if(assignment.role==='trader')return {kind:'proposal',proposal:{
     ref:{runId:assignment.runId,evidenceVersion:assignment.evidenceVersion,revision:assignment.revision},
-    symbol,evidenceIds,evaluation:'inconclusive',summary:'SYNTH: evidence insufficient.',assumptions:[],invalidators:[],
+    symbol,evidenceIds,evaluation:'inconclusive',summary:'SYNTH: evidence insufficient. '+marker,assumptions:[],invalidators:[],
   }}
-  if(assignment.role==='risk_judge')return {kind:'judgment',verdict:'reject',text:'SYNTH: no independent confirmation.',evidenceIds}
-  return {kind:'report',text:'SYNTH fixed role product: '+assignment.role,evidenceIds}
+  if(assignment.role==='risk_judge')return {kind:'judgment',verdict:assignment.revision===1&&process.env.TA_FIXED_TEST_REVISE==='1'?'revise':'reject',text:'SYNTH: no independent confirmation. '+marker,evidenceIds}
+  return {kind:'report',text:'SYNTH fixed role product: '+assignment.role+' '+marker,evidenceIds}
 }
 export function apply(ctx) {
   const adapter={
@@ -45,9 +47,23 @@ export function apply(ctx) {
       let block
       let finish='stop'
       if(payload.assignment){
+        const {assignment:{runId,evidenceVersion,role,revision,key:assignmentKey},subject}=payload
+        assert.equal(subject?.kind,'user_research_subject')
+        assert.equal(subject.runId,runId)
+        assert.equal(subject.evidenceVersion,evidenceVersion)
+        assert.equal(typeof subject.researchQuestion,'string')
+        assert.ok(subject.researchQuestion.trim())
+        const rootSessionId=subject.rootSessionId
+        assert.match(rootSessionId,/^[0-9a-f-]{36}$/)
+        const questionDigest=createHash('sha256').update(subject.researchQuestion).digest('hex')
+        const audit=process.env.TA_TEST_AUDIT_JSONL
+        if(audit){
+          assert.ok(isAbsolute(audit))
+          await appendFile(audit,JSON.stringify({runId,rootSessionId,role,revision,assignmentKey,evidenceVersion,questionDigest})+'\n',{mode:0o600})
+        }
         // Let the actual Host claim the task using the still-live child.
-        await new Promise(resolve=>setTimeout(resolve,30))
-        block={type:'text',text:JSON.stringify(rejectedEvidence(payload))}
+        await new Promise(resolve=>setTimeout(resolve,Math.max(30,Math.min(1500,Number(process.env.TA_FIXED_AUDIT_DELAY)||30))))
+        block={type:'text',text:JSON.stringify(rejectedEvidence(payload,'question-sha256:'+questionDigest))}
       }else{
         const tail=JSON.stringify(options.messages.at(-1))
         const settled=tail.includes('settled')
