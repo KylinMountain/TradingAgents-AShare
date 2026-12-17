@@ -140,7 +140,7 @@ function createDataStore(config){
     const snapshots=db.entries.map(({metadata})=>metadata).reverse()
     return {ok:true,configured,sourceConfigured,latest:snapshots[0]??null,snapshots,lastAttempt:db.lastAttempt,
       lastSuccess:snapshots[0]?.importedAt??null,lastFailure:db.lastFailure??null,
-      schedule:{enabled:false,status:db.schedule?'unavailable':'disabled',time:'18:00',timezone:'Asia/Shanghai',days:'trading-days',...db.schedule}}
+      schedule:{enabled:false,status:db.schedule?'unavailable':'disabled',time:'19:30',timezone:'Asia/Shanghai',days:'trading-days',...db.schedule}}
   }
   async function change(value){
     if(!configured)return {ok:false,code:'DATA_NOT_CONFIGURED'}
