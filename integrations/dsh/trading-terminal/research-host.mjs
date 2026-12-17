@@ -145,6 +145,7 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
   const starting=new Map()
   const replay=(row,input)=>{
     if(row.inputFingerprint!==hash(input))return {ok:false,code:'REQUEST_ID_CONFLICT',retrySafe:false}
+    if(row.status==='queued'&&!subjectBound(row))return failure(row,'START_RECONCILIATION_NEEDED')
     return ['queued','completed'].includes(row.status) ? {ok:true,receipt:receipt(row)} : failure(row,'START_RECONCILIATION_NEEDED')
   }
   return {
@@ -163,7 +164,7 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
         read:async()=>({version:evidence.version,items:evidence.items}),
       }):undefined
       const row={...input, question:undefined,researchQuestion:input.question, inputFingerprint:hash(input),runId,
-        rootSessionId:randomUUID(),evidenceVersion:run?.evidenceVersion??hash(evidence.items),status:'starting',run,stageTasks:{},roleTasks:{},timeline:[],chart:evidence.chart}
+        rootSessionId:randomUUID(),evidenceVersion:run?.evidenceVersion??hash({symbol:evidence.symbol,asOf:evidence.asOf,version:evidence.version,items:evidence.items}),status:'starting',run,stageTasks:{},roleTasks:{},timeline:[],chart:evidence.chart}
       row.subjectFingerprint=hash(subjectFor(row))
       record(row,'reserved')
       if(!await store.reserve(runId,row))return replay(await store.read(runId),input)
@@ -326,6 +327,7 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
         ({assignment})=>completedIds.has(row.roleTasks?.[assignment.key]?.taskId),
       )}:undefined
       const settled=view?.stage==='complete'&&!row.pendingChild&&publishedRun.receipts.length===row.run.receipts.length
+        && Object.values(row.stageTasks).every(id=>completedIds.has(id))
       const products=publishedRun?projectProducts(publishedRun):[]
       const synthesis=products.findLast(p=>p.role==='research_manager')
       const risk=products.findLast(p=>p.role==='risk_judge')
@@ -405,6 +407,8 @@ export function mountResearchRoute(ctx,config,domain) {
           return respond(res,result?200:404,result?{ok:true,receipt:result}:{ok:false,code:'RUN_NOT_FOUND',retrySafe:false})
         }
         if(params.has('symbol')||params.has('asOf')){
+          if(params.size!==2||params.getAll('symbol').length!==1||params.getAll('asOf').length!==1)
+            return respond(res,422,sourceUnavailable('INVALID_INPUT'))
           const chart=await service.chart(params.get('symbol'),params.get('asOf'))
           return respond(res,chart===undefined?422:200,chart===undefined?sourceUnavailable('INVALID_INPUT'):{ok:true,chart})
         }

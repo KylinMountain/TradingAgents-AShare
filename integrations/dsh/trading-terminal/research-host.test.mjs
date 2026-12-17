@@ -5,13 +5,15 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createResearchService, mountResearchRoute } from './research-host.mjs'
 
+const chart={symbol:'600000.SH',asOf:'2026-01-05',source:'SYNTH only',adjustment:'unadjusted',
+  bars:[{date:'2026-01-05',open:12,close:13,high:14,low:11,volume:1300}]}
 const request={requestId:'test-research-0001',symbol:'600000.SH',asOf:'2026-01-05',question:'What is actually observed?'}
 async function fixture(t, flags={}) {
   const dir=await mkdtemp(join(tmpdir(),'ta-host-test-'))
   t.after(async()=>{const fs=await import('node:fs/promises');await fs.rm(dir,{recursive:true,force:true})})
   const evidenceFile=join(dir,'pack.json')
   await writeFile(evidenceFile,JSON.stringify({symbol:request.symbol,asOf:request.asOf,version:'immutable-pack-1',
-    items:[{id:'source1',summary:'Synthetic fixture; not real market data.'}]}))
+    items:[{id:'source1',summary:'Synthetic fixture; not real market data.'}],chart:flags.chart}))
   const order=[], tasks=[]
   const root={model:{current:()=>({provider:'local-fixed',model:'fixture'})}}
   const ctx={
@@ -57,6 +59,11 @@ test('one request reserves one native root, admits the prompt, preserves native 
   assert.equal((await reopened.start({...request,question:'different'})).code,'REQUEST_ID_CONFLICT')
   const view=await reopened.read(a.receipt.runId)
   assert.equal(view.report,null)
+  assert.equal(view.researchQuestion,request.question)
+  assert.deepEqual(view.timeline.map(event=>event.kind),['reserved','native_root_ready','queued'])
+  assert.ok(view.timeline.every(event=>new Date(event.at).toISOString()===event.at))
+  assert.ok(!(await service.list()).some(item=>'researchQuestion' in item))
+  assert.ok(!('researchQuestion' in await service.recover(request.requestId)))
   assert.ok(view.tasks.every(task=>!('description' in task)&&!('owner' in task)))
   assert.equal(order.length,7)
 })
@@ -67,6 +74,28 @@ test('uncertain native enqueue never auto-replays after reopening',async t=>{
   assert.equal(a.retrySafe,false)
   assert.deepEqual(await createResearchService(ctx,config).start(request),a)
   assert.equal(order.filter(row=>row[0]==='prompt').length,1)
+})
+test('chart preview is side-effect free, owner-only, and never a fallback or future price',async t=>{
+  const {ctx,config,service,order}=await fixture(t,{chart,missingCredential:true})
+  assert.deepEqual(await service.chart(request.symbol,request.asOf),chart)
+  assert.equal(await service.chart(request.symbol,'2026-01-06'),null)
+  assert.equal(await service.chart(request.symbol,'2026-02-30'),undefined)
+  let route;ctx.webServer={register(r){route=r}}
+  mountResearchRoute(ctx,config)
+  const res={writeHead(status){this.status=status},end(body){this.body=JSON.parse(body)}}
+  const req={method:'GET',url:'/api/tradingagents/research?symbol=600000.SH&asOf=2026-01-05'}
+  await route.handler(req,res,{principal:{kind:'guest'}})
+  assert.equal(res.status,403)
+  await route.handler(req,res,{principal:{kind:'owner'}})
+  assert.equal(res.status,200);assert.deepEqual(res.body,{ok:true,chart})
+  for(const bars of [[{...chart.bars[0],date:'2026-01-06'}],
+    [{...chart.bars[0],low:100}], [...chart.bars,...chart.bars]]){
+    await writeFile(config.evidenceFile,JSON.stringify({symbol:request.symbol,asOf:request.asOf,version:'immutable-pack-1',
+      items:[{id:'source1',summary:'Test'}],chart:{...chart,bars}}))
+    await route.handler(req,res,{principal:{kind:'owner'}})
+    assert.deepEqual(res.body,{ok:true,chart:null})
+  }
+  assert.deepEqual(order,[])
 })
 test('native HTTP route demands an admitted owner peer before parsing input',async ()=>{
   let route
@@ -106,21 +135,26 @@ test('root stops until a same-root, claim-bound native role delivers each typed 
     return {...task}
   }
   const started=[]
+  let subject=request.question
   ctx.subagents={
     async startActivation(spec){
       assert.equal(spec.parent,root);assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'caller')
       const packet=JSON.parse(spec.prompt[0].text.split('\n').at(-1))
       const {assignment,symbol}=packet
       assert.equal(spec.agentPreset,'ta-'+assignment.role)
-      started.push(assignment)
+      assert.deepEqual(packet.subject,{kind:'user_research_subject',researchQuestion:subject,
+        runId:assignment.runId,rootSessionId:spec.parent.id,evidenceVersion:assignment.evidenceVersion})
+      assert.deepEqual(packet.evidence,[{id:'source1',summary:'Synthetic fixture; not real market data.'}])
+      assert.ok(!('chart' in packet))
+      started.push({...assignment,subject})
       const child={id:spec.childId}
       live.set(child.id,child)
       const evidenceIds=['source1']
       const product=assignment.role==='trader'?{kind:'proposal',proposal:{
         ref:{runId:assignment.runId,evidenceVersion:assignment.evidenceVersion,revision:assignment.revision},symbol,evidenceIds,
-        evaluation:'inconclusive',summary:'No conclusion.',assumptions:[],invalidators:[],
-      }}:assignment.role==='risk_judge'?{kind:'judgment',verdict:'reject',text:'Insufficient evidence.',evidenceIds}:
-        {kind:'report',text:'Report from '+assignment.role,evidenceIds}
+        evaluation:'inconclusive',summary:'No conclusion. '+subject,assumptions:[],invalidators:[],
+      }}:assignment.role==='risk_judge'?{kind:'judgment',verdict:assignment.revision===1?'revise':'reject',text:'Insufficient evidence. '+subject,evidenceIds}:
+        {kind:'report',text:'Report from '+assignment.role+' '+subject,evidenceIds}
       return {childId:child.id,get result(){
         live.delete(child.id)
         return Promise.resolve({stopReason:'completed',output:[{type:'text',text:JSON.stringify(product)}]})
@@ -136,10 +170,28 @@ test('root stops until a same-root, claim-bound native role delivers each typed 
   const view=await service.read(receipt.runId)
   assert.equal(view.status,'completed')
   assert.equal(view.outcome,'rejected')
+  assert.equal(view.report.kind,'published')
+  assert.equal(view.report.risk.revision,2)
+  assert.equal(view.report.synthesis.role,'research_manager')
+  assert.ok(view.analysts.every(item=>item.status==='completed'&&item.taskId&&item.revision===3))
+  assert.ok(view.timeline.filter(e=>e.kind==='role_published').every(item=>item.revision===3))
+  assert.ok(view.timeline.filter(e=>e.kind==='role_claimed').every(item=>item.revision===2))
+  assert.ok(view.products.every(product=>product.text.endsWith(subject)))
   assert.deepEqual(new Set(view.products.map(p=>p.stage)),new Set(['analyst','research','trader','risk']))
   assert.equal(view.products.length,started.length)
   assert.ok(view.tasks.every(task=>task.status==='completed'))
   assert.ok(view.products.every(item=>item.kind==='published'&&item.evidenceIds[0]==='source1'))
   assert.deepEqual(await createResearchService(ctx,config,{domain}).recover(request.requestId),
     {...receipt,status:'completed'})
+  subject='  Second question, verbatim  '
+  const another=await service.start({...request,requestId:'test-research-0002',question:subject})
+  assert.notEqual(another.receipt.runId,receipt.runId)
+  assert.notEqual(another.receipt.rootSessionId,receipt.rootSessionId)
+  assert.equal(another.receipt.evidenceVersion,receipt.evidenceVersion)
+  do{next=await service.step(another.receipt.runId,root,new AbortController().signal)}while(next.status==='accepted')
+  const second=await service.read(another.receipt.runId)
+  assert.equal(second.researchQuestion,subject)
+  assert.equal(second.products.length,view.products.length)
+  assert.ok(second.report.products.every(product=>product.text.endsWith(subject)&&!product.text.includes(request.question)))
+  assert.ok(started.filter(item=>item.runId===another.receipt.runId).every(item=>item.subject===subject))
 })

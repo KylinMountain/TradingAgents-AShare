@@ -48,6 +48,26 @@ On an isolated or intended deployment profile, configure this existing row via a
 
 The packet matches the requested `symbol` and `asOf`: `{"symbol":"600000.SH","asOf":"2026-01-05","version":"operator-pack-0001","items":[{"id":"public-ref-1","summary":"Authorized source summary."}]}`. Existing credential presence is checked through DSH, not by contacting a model vendor. The Host supplies the evidence to DSH only after an explicit authenticated start. Keep the same request ID when checking uncertain admission; a new ID requests a different run.
 
-The root uses DSH’s configured model and native Team board. A role receipt is validated against its admitted assignment and evidence, then completed with native CAS; plain chat text does not publish a result. The panel shows accepted summaries with frozen evidence references, not private prompts, unaccepted drafts, or an outbound order. A declined research verdict is not approval. Native session state and the local receipt binding are separate: do not retry an ambiguous receipt automatically and do not infer delivery from queued status.
+### Data and read receipts
+
+The optional chart is included in the same operator packet, for example:
+
+```json
+{
+  "chart": {
+    "symbol": "600000.SH",
+    "asOf": "2026-01-05",
+    "source": "Authorized source name",
+    "adjustment": "unadjusted",
+    "bars": [{"date":"2026-01-05","open":12,"high":14,"low":11,"close":13,"volume":1300}]
+  }
+}
+```
+
+Use `unadjusted`, `qfq`, or `hfq`. Bars have strictly increasing dates no later than `asOf` or the current Shanghai date and valid OHLCV values. Missing or invalid chart data appears as unavailable, never as synthetic or fetched prices. Owner-authenticated `GET ?symbol=…&asOf=…` reads the operator packet without creating a Session, using a model or launching a run. The run captures its own admitted chart for later reference. The chart is not injected into model prompts. Data and redistribution permissions remain the operator's responsibility.
+
+The submitted question is stored in the private run receipt and bound to the native root and evidence fingerprint. Every native child, including revisits, receives it as an opaque user research subject, not a grant of permission. The same frozen evidence can be used for distinct questions without merging their identities or products. Its owner-only detail projection is not part of the receipt list, timeline or task board. Old runs have no reconstructed question; previously queued rows without one require reconciliation.
+
+The root uses DSH’s configured model and native Team board. A role receipt is validated against its admitted assignment and evidence, then completed with native CAS; plain chat text does not publish a result. Detail includes observed persisted events and confirmed task revisions, the configured analyst roster, frozen evidence references and accepted role summaries, not raw agent messages, model settings or drafts. The final report shows the validated synthesis and last Risk Judge verdict only once native tasks and validated receipts have settled. A declined verdict is not approval. Interrupted or unconfirmed state does not authorize automatic retries, and admission is not execution.
 
 The deterministic adapter in `research-fixture-route.mjs` is test-only and not in the tarball. Never mount it in a product profile. Browser activation on installed Web is not a Desktop installation claim.
