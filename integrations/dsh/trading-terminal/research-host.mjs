@@ -12,11 +12,11 @@ const owner='dsh-owner'
 const knownRoles=new Set(['market_analyst','social_media_analyst','news_analyst','fundamentals_analyst','macro_analyst',
   'smart_money_analyst','volume_price_analyst','bull_researcher','bear_researcher','research_manager','trader',
   'aggressive_analyst','neutral_analyst','conservative_analyst','risk_judge'])
-function projectProducts(run) {
+function projectProducts(run, roleTasks) {
   return run.receipts.map(({assignment,product})=>{
     const proposal=product.kind==='proposal'?product.proposal:undefined
     const text=proposal ? proposal.summary : product.text
-    return {kind:'published',stage:assignment.stage,role:assignment.role,
+    return {kind:'published',id:assignment.key,taskId:roleTasks?.[assignment.key]?.taskId,stage:assignment.stage,role:assignment.role,
       title:assignment.role,revision:assignment.revision,text,evidenceIds:proposal?.evidenceIds??product.evidenceIds}
   })
 }
@@ -328,7 +328,11 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
       )}:undefined
       const settled=view?.stage==='complete'&&!row.pendingChild&&publishedRun.receipts.length===row.run.receipts.length
         && Object.values(row.stageTasks).every(id=>completedIds.has(id))
-      const products=publishedRun?projectProducts(publishedRun):[]
+      const products=publishedRun?projectProducts(publishedRun,row.roleTasks):[]
+      const next=view&&view.stage!=='complete'&&row.run?domain.nextAssignments(row.run)[0]:undefined
+      const phaseName=next&&stageNames[next.stage]+(next.revision>1?' r'+next.revision:'')
+      const phaseTask=phaseName&&tasks.find(t=>t.id===row.stageTasks[phaseName])
+      const nativePhase=phaseTask?{stage:next.stage,taskId:phaseTask.id,status:phaseTask.status,revision:phaseTask.revision}:null
       const synthesis=products.findLast(p=>p.role==='research_manager')
       const risk=products.findLast(p=>p.role==='risk_judge')
       const report=settled&&synthesis&&risk?{kind:'published',outcome:view.status,synthesis,risk,products}:null
@@ -339,7 +343,7 @@ export function createResearchService(ctx,config={}, {authorizeModel=permittedNa
       })
       const uncertain=((!subjectBound(row)&&row.status==='queued') || (row.pendingChild&&!active.has(runId)) || (row.status==='starting'&&!starting.has(runId)))
       return {...receipt(row),status:uncertain?'reconciliation_needed':settled?'completed':tasks.some(task=>task.status==='in_progress')?'running':row.status==='completed'?'unavailable':row.status,
-        tasks,stage:view?.stage,outcome:settled?view.status:undefined,pendingRoles:view?.pendingRoles,evidence:row.run?.evidence??[],
+        tasks,stage:view?.stage,nativePhase,outcome:settled?view.status:undefined,pendingRoles:view?.pendingRoles,evidence:row.run?.evidence??[],
         products,report,analysts,timeline:row.timeline??[],evidencePlan:row.run?{status:'authorized',version:row.evidenceVersion,items:row.run.evidence}:undefined,researchQuestion:subjectBound(row)?row.researchQuestion:undefined,chart:row.chart??null}
 
     },
