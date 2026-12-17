@@ -29,8 +29,9 @@ function rejectedEvidence(payload,marker) {
     ref:{runId:assignment.runId,evidenceVersion:assignment.evidenceVersion,revision:assignment.revision},
     symbol,evidenceIds,evaluation:'inconclusive',summary:'SYNTH: evidence insufficient. '+marker,assumptions:[],invalidators:[],
   }}
-  if(assignment.role==='risk_judge')return {kind:'judgment',verdict:assignment.revision===1&&process.env.TA_FIXED_TEST_REVISE==='1'?'revise':'reject',text:'SYNTH: no independent confirmation. '+marker,evidenceIds}
-  return {kind:'report',text:'SYNTH fixed role product: '+assignment.role+' '+marker,evidenceIds}
+  const limitations=['SYNTH missing comparison: '+marker]
+  if(assignment.role==='risk_judge')return {kind:'judgment',verdict:assignment.revision===1&&process.env.TA_FIXED_TEST_REVISE==='1'?'revise':'reject',text:'SYNTH: no independent confirmation. '+marker,evidenceIds,limitations}
+  return {kind:'report',text:'SYNTH fixed role product: '+assignment.role+' '+marker,evidenceIds,limitations}
 }
 export function apply(ctx) {
   const adapter={

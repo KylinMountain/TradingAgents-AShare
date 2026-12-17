@@ -17,7 +17,7 @@ type Status = 'in_progress' | 'revision_required' | 'approved_for_research' | 'r
 export type Assignment = Readonly<{
   runId: string; evidenceVersion: string; role: string; stage: Stage; slot: number; revision: number; key: string
 }>
-type ReportText = Readonly<{ text: string; evidenceIds: readonly string[] }>
+type ReportText = Readonly<{ text: string; evidenceIds: readonly string[]; limitations?: readonly string[] }>
 type Report = ReportText & Readonly<{ kind: 'report' }>
 type Judgment = ReportText & Readonly<{ kind: 'judgment'; verdict: 'pass' | 'revise' | 'reject' }>
 type Product = Report | Judgment | Readonly<{ kind: 'proposal'; proposal: ResearchProposal }>
@@ -109,12 +109,22 @@ function normalize(run: RunProducts, a: Assignment, product: unknown): Product {
     })})
   }
   const judge = a.role === riskJudgeId
-  if (!exact(product,judge ? ['kind','text','evidenceIds','verdict'] : ['kind','text','evidenceIds'])
+  const keys = judge ? ['kind','text','evidenceIds','verdict'] : ['kind','text','evidenceIds']
+  const hasLimitations = Object.hasOwn(product,'limitations')
+  if(hasLimitations) keys.push('limitations')
+  if (!exact(product,keys)
     || product.kind !== (judge ? 'judgment' : 'report')
     || !text(product.text,4096) || !Array.isArray(product.evidenceIds) || product.evidenceIds.length < 1 || product.evidenceIds.length > 16
     || new Set(product.evidenceIds).size !== product.evidenceIds.length
     || !product.evidenceIds.every(id => allowedIds.includes(id))) throw new Error('Invalid role product or evidence references')
-  const report = {text:product.text,evidenceIds:Object.freeze([...product.evidenceIds])}
+  let limitations: readonly string[] | undefined
+  if(hasLimitations){
+    const proposed=product.limitations
+    if(!Array.isArray(proposed)||proposed.length>3||!proposed.every(item=>text(item,256)))
+      throw new Error('Invalid role limitations')
+    limitations=Object.freeze([...proposed])
+  }
+  const report = {text:product.text,evidenceIds:Object.freeze([...product.evidenceIds]),...(limitations===undefined?{}:{limitations})}
   if (!judge) return Object.freeze({kind:'report',...report})
   const {verdict} = product
   if (verdict !== 'pass' && verdict !== 'revise' && verdict !== 'reject') throw new Error('Invalid risk verdict')

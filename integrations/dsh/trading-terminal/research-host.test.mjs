@@ -120,6 +120,23 @@ test('native HTTP route demands an admitted owner peer before parsing input',asy
   assert.equal(res.status,403);assert.equal(res.body.code,'OWNER_REQUIRED')
 })
 
+test('limitations are optional, immutable, and bounded role output',async()=>{
+  const domain=await import('../trading-team/run-products.mts')
+  const run=await domain.openRun('test-owner',{runId:'run-limits',symbol:request.symbol,asOf:request.asOf},{
+    read:async()=>({version:'fixture',items:[{id:'source1',summary:'Known evidence'}]}),
+  })
+  const assignment=domain.nextAssignments(run)[0]
+  const input={kind:'report',text:'Observation',evidenceIds:['source1']}
+  assert.ok(!('limitations' in domain.acceptProduct(run,assignment,input).receipts[0].product))
+  const limitations=['No second source']
+  const product=domain.acceptProduct(run,assignment,{...input,limitations}).receipts[0].product
+  limitations[0]='changed'
+  assert.deepEqual(product.limitations,['No second source'])
+  assert.ok(Object.isFrozen(product.limitations))
+  for(const bad of [null,'text',[''],[42],['x'.repeat(257)],['a','b','c','d']])
+    assert.throws(()=>domain.acceptProduct(run,assignment,{...input,limitations:bad}),/Invalid role limitations/)
+})
+
 test('root stops until a same-root, claim-bound native role delivers each typed product',async t=>{
   const domain=await import('../trading-team/run-products.mts')
   const {ctx,config}=await fixture(t)
@@ -167,7 +184,7 @@ test('root stops until a same-root, claim-bound native role delivers each typed 
       const product=assignment.role==='trader'?{kind:'proposal',proposal:{
         ref:{runId:assignment.runId,evidenceVersion:assignment.evidenceVersion,revision:assignment.revision},symbol,evidenceIds,
         evaluation:'inconclusive',summary:'No conclusion. '+subject,assumptions:[],invalidators:[],
-      }}:assignment.role==='risk_judge'?{kind:'judgment',verdict:assignment.revision===1?'revise':'reject',text:'Insufficient evidence. '+subject,evidenceIds}:
+      }}:assignment.role==='risk_judge'?{kind:'judgment',verdict:assignment.revision===1?'revise':'reject',text:'Insufficient evidence. '+subject,evidenceIds,limitations:['No confirming event: '+subject]}:
         {kind:'report',text:'Report from '+assignment.role+' '+subject,evidenceIds}
       return {childId:child.id,get result(){
         live.delete(child.id)
@@ -191,6 +208,8 @@ test('root stops until a same-root, claim-bound native role delivers each typed 
   assert.equal(new Set(view.products.map(product=>product.id)).size,view.products.length)
   assert.ok(view.products.every(product=>view.tasks.some(task=>task.id===product.taskId&&task.status==='completed')))
   assert.equal(view.report.risk.revision,2)
+  assert.deepEqual(view.report.risk.limitations,['No confirming event: '+subject])
+  assert.ok(!('limitations' in view.report.synthesis))
   assert.equal(view.report.synthesis.role,'research_manager')
   assert.ok(view.analysts.every(item=>item.status==='completed'&&item.taskId&&item.revision===3))
   assert.ok(view.timeline.filter(e=>e.kind==='role_published').every(item=>item.revision===3))
