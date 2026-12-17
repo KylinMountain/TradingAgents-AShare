@@ -50,11 +50,19 @@ test('shows only explicitly published phase products with known authorized evide
   assert.deepEqual((await api.read('run-one'))?.products?.map(item=>item.text),['已验内容'])
 })
 
-test('history uses matching fresh detail, never an unrelated or stale status',()=>{
+test('decoded host list and read promote only matching fresh history status',async()=>{
   const queued={runId:'r1',rootSessionId:'root1',status:'queued'}
-  const completed={...queued,status:'completed',outcome:'rejected'}
-  assert.deepEqual(historyDisplayState(queued,completed,true),{status:'rejected',isReceipt:false})
-  assert.deepEqual(historyDisplayState(queued,completed,false),{status:'queued',isReceipt:true})
-  assert.deepEqual(historyDisplayState(queued,{...completed,runId:'r2'},true),{status:'queued',isReceipt:true})
-  assert.deepEqual(historyDisplayState(queued,{...completed,rootSessionId:'root2'},true),{status:'queued',isReceipt:true})
+  const api=createTerminalHost(async(url)=>String(url).endsWith('?runId=r1')
+    ?read({ok:true,view:{...queued,status:'completed',outcome:'rejected'}})
+    :read({ok:true,runs:[queued,{...queued,runId:'r2',rootSessionId:''},{...queued,runId:'r3',rootSessionId:17}]}))
+  const [row,emptyRoot,invalidRoot]=await api.list()
+  const completed=await api.read('r1')
+  assert.ok(completed)
+  assert.equal(row.rootSessionId,'root1')
+  assert.equal(emptyRoot.rootSessionId,undefined)
+  assert.equal(invalidRoot.rootSessionId,undefined)
+  assert.deepEqual(historyDisplayState(row,completed,true),{status:'rejected',isReceipt:false})
+  assert.deepEqual(historyDisplayState(row,completed,false),{status:'queued',isReceipt:true})
+  assert.deepEqual(historyDisplayState(row,{...completed,runId:'r2'},true),{status:'queued',isReceipt:true})
+  assert.deepEqual(historyDisplayState(row,{...completed,rootSessionId:'root2'},true),{status:'queued',isReceipt:true})
 })

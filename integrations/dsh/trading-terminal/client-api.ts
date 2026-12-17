@@ -91,7 +91,7 @@ export function createTerminalHost(
       return v.runs.flatMap(item=>{
         const row=object(item)
         if(!row||!nonempty(row.runId))return []
-        return [{runId:row.runId,symbol:stringValue(row.symbol),asOf:stringValue(row.asOf),status:stringValue(row.status)??'unavailable'}]
+        return [{runId:row.runId,rootSessionId:nonempty(row.rootSessionId)?row.rootSessionId:undefined,symbol:stringValue(row.symbol),asOf:stringValue(row.asOf),status:stringValue(row.status)??'unavailable'}]
       })
     },
     async recover(requestId:string){
