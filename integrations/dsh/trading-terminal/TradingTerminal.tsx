@@ -26,7 +26,7 @@ export type TerminalReceipt = Readonly<{runId:string; rootSessionId:string; mess
 export type TerminalRunSummary = Readonly<{runId:string; rootSessionId?:string; symbol?:string; asOf?:string; status:string}>
 export type TerminalEvidence = Readonly<{id:string; summary:string}>
 export type TerminalProduct = Readonly<{
-  stage:'analyst'|'research'|'trader'|'risk'; title:string; text:string;
+  stage:'analyst'|'research'|'trader'|'risk'; title:string; text:string; id?:string; taskId?:string;
   evidenceIds:readonly string[]; role?:string; revision?:number;
 }>
 export type TerminalAnalyst = Readonly<{role:string; status:string; taskId?:string; revision?:number}>
@@ -201,7 +201,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
     event.preventDefault()
     if(!host||lock.current||waiting||uncertain||!symbol.trim()||!asOf||!question.trim())return
     lock.current=true;setBusy(true);setSubmitError('')
-    const requestId=crypto.randomUUID(), text=question.trim()
+    const requestId=crypto.randomUUID(), text=question
     try{window.sessionStorage.setItem(pendingIdKey+'.uncertain',requestId)}catch{/* optional local state */}
     try{
       const value=await host.submit({symbol:symbol.trim().toUpperCase(),asOf,question:text,requestId})
@@ -228,8 +228,8 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
       else openRail({kind:'stage',stage,evidenceId:id},event.currentTarget)
     }}>证据 {id}</button>)}</div>
   }
-  function publication(value:TerminalProduct){return <article className="publication" key={[value.role,value.revision,value.title].join('/')}>
-    <h3>{value.stage==='research'&&value.role==='research_manager'?'研究综合':value.role==='risk_judge'?'风险复核':value.role?roleLabels[value.role]??value.title:value.title}</h3><p className="report">{value.text}</p>
+  function publication(value:TerminalProduct){return <article className="publication" key={value.id??[value.role,value.revision,value.title].join('/')}>
+    <h3>{value.stage==='research'&&value.role==='research_manager'?'研究总监 · 阶段综合':value.role==='risk_judge'?'独立风控 · 最终裁决':value.role?roleLabels[value.role]??value.title:value.title}</h3><p className="report">{value.text}</p>
     {value.revision!==undefined&&<small>修订 {value.revision}</small>}
     {evidenceLinks(value.evidenceIds,value.stage)}
   </article>}
@@ -252,7 +252,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
                   {stages.map((stage,i)=>{
                     const native=selectedRun?.tasks?.find(task=>task.title===nativeTitles[stage.id])
                     const status=native?.status
-                    return <button key={stage.id} data-stage={stage.id} data-native-current={phase===stage.id} aria-pressed={activeStage===stage.id} disabled={!selectedRun} onClick={e=>activeStage===stage.id?closeRail():openRail({kind:'stage',stage:stage.id},e.currentTarget)}>
+                    return <button key={stage.id} data-stage={stage.id} data-native-current={phase===stage.id&&!!status} aria-pressed={activeStage===stage.id} disabled={!selectedRun} onClick={e=>activeStage===stage.id?closeRail():openRail({kind:'stage',stage:stage.id},e.currentTarget)}>
                       <span className="index">0{i+1}</span><strong>{stage.name}</strong>
                       <span className="phase-status"><i className={stateDot(status??'pending')}/>{stage.id==='analyst'&&roster.length?`已完成 ${done}/${roster.length} 席`:status?statusLabel(status):'待宿主确认'}</span>
                       <span className="phase-meta">{stage.id==='analyst'&&roster.length?[live?`${live} 席进行中`:'',pending?`${pending} 席等待`:''].filter(Boolean).join(' · '):null}</span><span aria-hidden="true">↗</span>
