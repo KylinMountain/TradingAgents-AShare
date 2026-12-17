@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createTerminalHost, TerminalRequestError } from './client-api.ts'
+import { createTerminalHost, TerminalRequestError, historyDisplayState } from './client-api.ts'
 
 const req={requestId:'req-one',symbol:'LOCAL',asOf:'2026-01-05',question:'Test question'}
 const first={runId:'run-one',rootSessionId:'root-one',requestId:'req-one',status:'accepted'}
@@ -48,4 +48,13 @@ test('shows only explicitly published phase products with known authorized evide
     products:[product,{...product,kind:'draft',text:'私稿'},{...product,evidenceIds:['OTHER']}],
   }}))
   assert.deepEqual((await api.read('run-one'))?.products?.map(item=>item.text),['已验内容'])
+})
+
+test('history uses matching fresh detail, never an unrelated or stale status',()=>{
+  const queued={runId:'r1',rootSessionId:'root1',status:'queued'}
+  const completed={...queued,status:'completed',outcome:'rejected'}
+  assert.deepEqual(historyDisplayState(queued,completed,true),{status:'rejected',isReceipt:false})
+  assert.deepEqual(historyDisplayState(queued,completed,false),{status:'queued',isReceipt:true})
+  assert.deepEqual(historyDisplayState(queued,{...completed,runId:'r2'},true),{status:'queued',isReceipt:true})
+  assert.deepEqual(historyDisplayState(queued,{...completed,rootSessionId:'root2'},true),{status:'queued',isReceipt:true})
 })

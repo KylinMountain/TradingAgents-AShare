@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { terminalCss } from './terminal-css'
+import { historyDisplayState } from './client-api'
 
 const stages = [
   { id: 'analyst', name: '分析台' },
@@ -173,9 +174,12 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
       {(uncertain||submitError) && <div role="alert" className="panel alert"><strong>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong>{submitError&&<p>{submitError}</p>}<p>{uncertain?'没有自动重提。先查看运行历史，确认宿主是否已经接收。':'宿主确认未接收，可修正后手动提交。'}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
       <div className="sep"/><div className="row"><strong>我的运行</strong><button className="space" onClick={()=>setReadEpoch(x=>x+1)} disabled={!host}>刷新</button></div>
       {listError && <p role="status" className="muted">运行历史暂不可用：{listError}</p>}
-      {runs.map(item=><button className="run" data-run-id={item.runId} key={item.runId} aria-pressed={item.runId===runId} onClick={()=>setRunId(item.runId)}>
-        {item.symbol||item.runId} · {statusLabel(item.status)}<small>{[item.runId,item.asOf].filter(Boolean).join(' · ')}</small>
-      </button>)}
+      {runs.map(item=>{
+        const state=historyDisplayState(item,selectedRun,!runError)
+        return <button className="run" data-run-id={item.runId} key={item.runId} aria-pressed={item.runId===runId} onClick={()=>setRunId(item.runId)}>
+          {item.symbol||item.runId} · {state.isReceipt?'上次回执：':''}{statusLabel(state.status)}<small>{[item.runId,item.asOf].filter(Boolean).join(' · ')}</small>
+        </button>
+      })}
       {!runs.length&&!listError&&host&&<p className="muted">暂未收到宿主的运行列表。</p>}
     </aside><div className="work">
       <section className="panel overview" data-run-id={verifiedRunId??undefined} data-root-session-id={selectedRun?.rootSessionId??(receipt?.runId===runId?receipt?.rootSessionId:undefined)}>

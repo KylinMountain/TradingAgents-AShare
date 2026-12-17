@@ -111,3 +111,15 @@ export function createTerminalHost(
     },
   }
 }
+
+
+/** The list is a receipt feed, not a live task state. */
+export function historyDisplayState(
+  summary: Readonly<{runId:string;rootSessionId?:string;status:string}>,
+  detail: Readonly<{runId:string;rootSessionId?:string;status:string;outcome?:string}> | null,
+  fresh: boolean,
+): Readonly<{status:string;isReceipt:boolean}> {
+  if (fresh && detail?.runId === summary.runId && detail.rootSessionId
+    && detail.rootSessionId === summary.rootSessionId) return {status:detail.outcome??detail.status,isReceipt:false}
+  return {status:summary.status,isReceipt:true}
+}
