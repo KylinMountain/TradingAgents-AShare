@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useId } from 'react'
+import { DataManager } from './DataManager'
 import { terminalCss } from './terminal-css'
 import { RoleIcon, roleLabels } from './role-icons'
 import { historyDisplayState } from './client-api'
@@ -88,6 +89,10 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   const [run,setRun]=useState<TerminalRun|null>(null)
   const [receipt,setReceipt]=useState<TerminalReceipt|null>(null)
   const [acceptedQuestion,setAcceptedQuestion]=useState<{runId:string;text:string}|null>(null)
+  const [showData,setShowData]=useState(false)
+  const dataOpener=useRef<HTMLButtonElement|null>(null)
+  function openData(trigger:HTMLButtonElement){dataOpener.current=trigger;setShowData(true)}
+  function closeData(){setShowData(false);window.requestAnimationFrame(()=>dataOpener.current?.focus())}
   const [rail,setRail]=useState<Rail|null>(null)
   const [listError,setListError]=useState('')
   const [runError,setRunError]=useState('')
@@ -171,7 +176,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
     window.requestAnimationFrame(()=>{if(trigger?.isConnected)trigger.focus()})
   }
   useEffect(()=>{
-    if(!rail)return
+    if(!rail||showData)return
     function keyboard(e:KeyboardEvent){
       if(e.key==='Escape'&&(narrow||railRef.current?.contains(document.activeElement))){e.preventDefault();setRail(null);window.requestAnimationFrame(()=>opener.current?.focus())}
       if(e.key!=='Tab'||!narrow)return
@@ -184,7 +189,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
     }
     document.addEventListener('keydown',keyboard)
     return ()=>document.removeEventListener('keydown',keyboard)
-  },[rail,narrow])
+  },[rail,narrow,showData])
 
   function clearUncertain(){
     setUncertain(null)
@@ -240,8 +245,11 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   </article>}
   return <div className="ta-terminal" ref={shell} data-theme={theme} data-narrow={narrow}>
     <style>{terminalCss}</style>
-    <header className="command-bar" inert={narrow&&!!rail}><b className="mark" aria-hidden="true">↗</b><strong>TradingAgents</strong><span className="muted">投研对话</span><button aria-expanded={rail?.kind==='history'} className="history-toggle" onClick={e=>rail?.kind==='history'?closeRail():openRail({kind:'history'},e.currentTarget)}>运行历史</button></header>
-    <div className="workspace" data-rail={!!rail}>
+    <header className="command-bar" inert={!showData&&narrow&&!!rail}><b className="mark" aria-hidden="true">↗</b><strong>TradingAgents</strong><span className="muted">{showData?'数据管理':'投研对话'}</span>
+      {showData?<button className="history-toggle" onClick={closeData}>‹ 返回投研</button>:<><button className="history-toggle" onClick={e=>openData(e.currentTarget)}>数据管理</button><button aria-expanded={rail?.kind==='history'} onClick={e=>rail?.kind==='history'?closeRail():openRail({kind:'history'},e.currentTarget)}>运行历史</button></>}
+    </header>
+    {showData&&<DataManager/>}
+    <div className="workspace" data-rail={!!rail} hidden={showData}>
       <main className="chat" inert={narrow&&!!rail}>
         <div className="timeline">
           <div className="conversation">
@@ -252,7 +260,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
                 {!runId?<h1>开始一轮投研</h1>:<p className="status-copy" role="status" data-status={currentStatus}>{runError&&selectedRun?'上次确认：':''}{currentStatus?statusLabel(selectedRun?.outcome??currentStatus):'正在向宿主读取运行记录'}</p>}
                 {!runId&&<p className="muted">输入标的、数据截至日期和问题。研究按四个阶段展开，结论可追溯到证据。</p>}
                 {runError&&<p className="muted" role="status">回读中断：{runError}{lastSync?' · 上次成功 '+lastSync:''}。不会重新提交。<button onClick={()=>setReadEpoch(x=>x+1)}>回读</button></p>}
-                {runId&&(chart&&chart.symbol===chartSymbol&&chart.asOf===chartDate?<Chart value={chart}/>:<p className="chart-notice">行情预览 · 未获得可展示的授权行情。</p>)}
+                {runId&&(chart&&chart.symbol===chartSymbol&&chart.asOf===chartDate?<Chart value={chart}/>:<p className="chart-notice">行情预览 · 未获得可展示的授权行情。 <button onClick={e=>openData(e.currentTarget)}>管理数据</button></p>)}
                 <nav className="phases" aria-label="研究阶段">
                   {stages.map((stage,i)=>{
                     const native=selectedRun?.tasks?.find(task=>task.title===nativeTitles[stage.id])
@@ -271,7 +279,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
           </div>
         </div>
         <div className="composer"><div className="composer-inner">
-          {(uncertain||submitError)&&<div role="alert" className="feedback"><strong><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.7v3.5m0 2.8h.01"/></svg>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong><p>{submitError}{uncertain?' 不会自动重提。':''}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
+          {(uncertain||submitError)&&<div role="alert" className="feedback"><strong><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.7v3.5m0 2.8h.01"/></svg>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong><p>{submitError}{uncertain?' 不会自动重提。':''}</p>{submitError&&<button type="button" onClick={e=>openData(e.currentTarget)}>检查数据来源</button>}{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
           <form onSubmit={submit}>
             {!waiting&&<div className="fields"><label>标的<input value={symbol} onChange={e=>setSymbol(e.target.value)} required maxLength={24} placeholder="000001.SZ"/></label><label>数据截至<input value={asOf} onChange={e=>setAsOf(e.target.value)} type="date" required/></label></div>}
             <div className="send-line"><label className="question-input"><span className="sr-only">研究问题</span><textarea placeholder={waiting?'等待本轮研究回执…':'输入研究问题…'} value={waiting?'':question} disabled={waiting} onChange={e=>setQuestion(e.target.value)} required maxLength={500}/></label><button type="submit" aria-label="发起研究" title="发起研究" disabled={!host||busy||waiting||!!uncertain}>↑</button></div>
