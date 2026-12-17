@@ -21,14 +21,14 @@ const statusLabel = (status: string) => statusNames[status] ?? '状态待核实'
 const errorText = (err: unknown) => err instanceof Error ? err.message : '未收到宿主确认'
 
 export type TerminalReceipt = Readonly<{runId:string; rootSessionId:string; messageId?:string; status?:string}>
-export type TerminalRunSummary = Readonly<{runId:string; symbol?:string; asOf?:string; status:string}>
+export type TerminalRunSummary = Readonly<{runId:string; rootSessionId?:string; symbol?:string; asOf?:string; status:string}>
 export type TerminalEvidence = Readonly<{id:string; summary:string}>
 export type TerminalProduct = Readonly<{
   stage:'analyst'|'research'|'trader'|'risk'; title:string; text:string;
   evidenceIds:readonly string[]; role?:string; revision?:number;
 }>
 export type TerminalRun = TerminalRunSummary & Readonly<{
-  stage:string; outcome?:string; rootSessionId?:string; evidenceVersion?:string; pendingRoles?:readonly string[];
+  stage:string; outcome?:string; evidenceVersion?:string; pendingRoles?:readonly string[];
   evidence?:readonly TerminalEvidence[]; products?:readonly TerminalProduct[]; tasks?:readonly {id:string; title:string; status:string; revision:number}[];
   reports?: {kind:'published'; judgment:{verdict:string; text:string; evidenceIds:readonly string[]}} | {kind:'not_published'};
 }>
@@ -61,7 +61,14 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   const [uncertain,setUncertain]=useState<string|null>(()=>{try{return window.sessionStorage.getItem(pendingIdKey+'.uncertain')}catch{return null}})
   const [readEpoch,setReadEpoch]=useState(0)
   const [lastSync,setLastSync]=useState<string|null>(null)
-  const [detail,setDetail]=useState<TerminalEvidence|null>(null)
+  const [drawer,setDrawer]=useState<'history'|'evidence'|null>(null)
+  const [drawerKind,setDrawerKind]=useState<'history'|'evidence'>('history')
+  const [evidenceId,setEvidenceId]=useState<string|null>(null)
+  const [compose,setCompose]=useState(false)
+  const composeTrigger=useRef<HTMLButtonElement>(null)
+  const firstField=useRef<HTMLInputElement>(null)
+  const feedback=useRef<HTMLDivElement>(null)
+  const drawerClose=useRef<HTMLButtonElement>(null)
   const inputLocked=useRef(false)
   const dialog=useRef<HTMLDialogElement>(null)
   const opener=useRef<HTMLButtonElement|null>(null)
@@ -85,7 +92,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
 
   useEffect(()=>{
     saveSelected(runId)
-    setRun(null);setSelected(null);setDetail(null);setLastSync(null);setRunError('')
+    setRun(null);setSelected(null);setEvidenceId(null);setLastSync(null);setRunError('')
     if(!host||!runId)return
     const requested=runId
     let active=true
@@ -106,9 +113,16 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   },[host,runId,readEpoch])
 
   useEffect(()=>{
-    if(detail) dialog.current?.showModal()
-    else dialog.current?.close()
-  },[detail])
+    if(drawer && !dialog.current?.open){dialog.current?.showModal();drawerClose.current?.focus()}
+    else if(!drawer && dialog.current?.open)dialog.current.close()
+  },[drawer])
+  useEffect(()=>{if(compose)firstField.current?.focus()},[compose])
+  useEffect(()=>{if(submitError)feedback.current?.focus()},[submitError])
+
+  function closeCompose(){setCompose(false);composeTrigger.current?.focus()}
+  function openDrawer(kind:'history'|'evidence',trigger:HTMLButtonElement,id:string|null=null){
+    opener.current=trigger;setEvidenceId(id);setDrawerKind(kind);setDrawer(kind)
+  }
 
   function clearUncertain(){
     setUncertain(null)
@@ -120,7 +134,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
     try{
       const value=await host.recover(uncertain)
       if(!value){setSubmitError('宿主还未返回这次提交的记录。没有重提。');return}
-      clearUncertain();setSubmitError('');setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1)
+      clearUncertain();setSubmitError('');setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1);if(compose)closeCompose()
     }catch(err){setSubmitError(errorText(err))}
     finally{inputLocked.current=false;setBusy(false)}
   }
@@ -133,7 +147,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
     try{
       const value=await host.submit({symbol:symbol.trim().toUpperCase(),asOf,question:question.trim(),requestId})
       if(!value||typeof value.runId!=='string'||!value.runId.trim())throw Error('未收到有效运行编号')
-      clearUncertain();setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1)
+      clearUncertain();setReceipt(value);setRunId(value.runId);setReadEpoch(x=>x+1);if(compose)closeCompose()
     }catch(err){
       const retrySafe=!!(err&&typeof err==='object'&&'retrySafe' in err&&err.retrySafe===true)
       setSubmitError(errorText(err));if(retrySafe)clearUncertain();else setUncertain(requestId)
@@ -151,51 +165,47 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   const selectedSummary=runs.find(item=>item.runId===runId)
   const verifiedRunId=selectedRun?.runId??selectedSummary?.runId??(receipt?.runId===runId?runId:null)
   const compactSymbol=selectedRun?.symbol||selectedSummary?.symbol||'投研工作台'
-  function closeEvidence(){setDetail(null);opener.current?.focus()}
+  const detail=drawerKind==='evidence'?selectedRun?.evidence?.find(item=>item.id===evidenceId):null
   function evidenceLinks(ids:readonly string[]){
     return <div className="row">{ids.flatMap(id=>{
       const evidence=selectedRun?.evidence?.find(item=>item.id===id)
-      return evidence?[<button key={id} data-evidence-id={id} onClick={event=>{opener.current=event.currentTarget;setDetail(evidence)}}>{id}</button>]:[]
+      return evidence?[<button key={id} data-evidence-id={id} onClick={event=>openDrawer('evidence',event.currentTarget,evidence.id)}>{id}</button>]:[]
     })}</div>
   }
 
   return <div className="ta-terminal">
     <style>{terminalCss}</style>
-    <header><b className="logo" aria-hidden="true">↗</b><strong>TradingAgents 投研终端</strong><span className="badge">DSH Teams</span><span className="space muted">研究，不下单</span></header>
-    <main><aside className="panel left">
-      <h2>智能分析</h2>
-      <form onSubmit={submit}>
-        <label>标的<input value={symbol} onChange={event=>setSymbol(event.target.value)} required maxLength={24} placeholder="例如 000001.SZ" /></label>
-        <label>数据截至<input type="date" value={asOf} onChange={event=>setAsOf(event.target.value)} required /></label>
-        <label>研究问题<textarea value={question} onChange={event=>setQuestion(event.target.value)} required maxLength={500} placeholder="你希望核实什么？" /></label>
-        <button className="primary" disabled={!host||busy||!!uncertain}>{busy?'正在向宿主提交…':'发起研究'}</button>
-      </form>
-      {!host && <p role="status" className="muted">宿主投研服务未连接，不能发起研究。</p>}
-      {(uncertain||submitError) && <div role="alert" className="panel alert"><strong>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong>{submitError&&<p>{submitError}</p>}<p>{uncertain?'没有自动重提。先查看运行历史，确认宿主是否已经接收。':'宿主确认未接收，可修正后手动提交。'}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
-      <div className="sep"/><div className="row"><strong>我的运行</strong><button className="space" onClick={()=>setReadEpoch(x=>x+1)} disabled={!host}>刷新</button></div>
-      {listError && <p role="status" className="muted">运行历史暂不可用：{listError}</p>}
-      {runs.map(item=>{
-        const state=historyDisplayState(item,selectedRun,!runError)
-        return <button className="run" data-run-id={item.runId} key={item.runId} aria-pressed={item.runId===runId} onClick={()=>setRunId(item.runId)}>
-          {item.symbol||item.runId} · {state.isReceipt?'上次回执：':''}{statusLabel(state.status)}<small>{[item.runId,item.asOf].filter(Boolean).join(' · ')}</small>
-        </button>
-      })}
-      {!runs.length&&!listError&&host&&<p className="muted">暂未收到宿主的运行列表。</p>}
-    </aside><div className="work">
+    <header className="command-bar">
+      <b className="logo" aria-hidden="true">↗</b><div className="brand"><strong>TradingAgents</strong><span>DSH Teams · 投研工作台</span></div>
+      <div className="toolbar">
+        <button ref={composeTrigger} className="primary" aria-controls="ta-compose" aria-expanded={compose} onClick={()=>compose?closeCompose():setCompose(true)}>{compose?'收起新研究':'＋ 新研究'}</button>
+        <button aria-haspopup="dialog" onClick={event=>openDrawer('history',event.currentTarget)}>运行历史</button>
+      </div>
+    </header>
+    <main><div className="work">
+      <section className="composer" id="ta-compose" data-expanded={compose} inert={!compose} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();closeCompose()}}}>
+        <div className="composer-clip"><form onSubmit={submit}>
+          <label>标的<input ref={firstField} value={symbol} onChange={event=>setSymbol(event.target.value)} required maxLength={24} placeholder="例如 000001.SZ" /></label>
+          <label>数据截至<input type="date" value={asOf} onChange={event=>setAsOf(event.target.value)} required /></label>
+          <label>研究问题<textarea value={question} onChange={event=>setQuestion(event.target.value)} required maxLength={500} placeholder="你希望核实什么？" /></label>
+          <button className="primary" disabled={!host||busy||!!uncertain}>{busy?'正在向宿主提交…':'发起研究'}</button>
+        </form>{!host && <p role="status" className="muted">宿主投研服务未连接，不能发起研究。</p>}</div>
+      </section>
+      {(uncertain||submitError) && <div ref={feedback} tabIndex={-1} role="alert" className="panel alert"><strong>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong>{submitError&&<p>{submitError}</p>}<p>{uncertain?'没有自动重提。先查看运行历史，确认宿主是否已经接收。':'宿主确认未接收，可修正后手动提交。'}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
       <section className="panel overview" data-run-id={verifiedRunId??undefined} data-root-session-id={selectedRun?.rootSessionId??(receipt?.runId===runId?receipt?.rootSessionId:undefined)}>
-        <div className="row"><h1>{compactSymbol}</h1>{selectedRun&&<span className="badge" role="status" data-status={selectedRun.status}>{runError?'上次确认：':''}{statusLabel(selectedRun.outcome??selectedRun.status)}</span>}</div>
+        <p className="eyebrow">投研终端 <span aria-hidden="true">/</span> 运行概览</p><div className="row"><h1>{compactSymbol}</h1>{selectedRun&&<span className="badge" role="status" data-status={selectedRun.status}>{runError?'上次确认：':''}{statusLabel(selectedRun.outcome??selectedRun.status)}</span>}</div>
         {verifiedRunId&&<p className="muted">运行 {verifiedRunId}{selectedRun?.asOf?' · 数据截至 '+selectedRun.asOf:''}{selectedRun?.evidenceVersion?' · 证据版本 '+selectedRun.evidenceVersion:''}</p>}
-        {!runId&&<p className="muted">选择一项已有运行，或从左侧发起研究。</p>}
+        {!runId&&<p className="muted">打开运行历史，或从上方发起新研究。</p>}
         {runId&&!selectedRun&&!runError&&<p role="status">正在读取宿主记录…</p>}
         {receipt?.runId===runId&&!selectedRun&&<p role="status">已收到运行编号，正在等待读回。</p>}
         {runError&&<p role="status" className="muted">回读中断：{runError} {lastSync?' · 上次成功 '+lastSync:''}。不会重新提交。</p>}
-        <div className="chart-empty"><strong>行情图</strong><p>{!runId?'选择运行后查看行情。':!selectedRun?'尚未收到此运行的行情回执。':'本次运行未提供经授权的行情序列，未绘制图表。'}</p></div>
+        <div className="chart-empty"><strong>行情图</strong><p>{!runId?'选择运行后查看行情。':!selectedRun?'尚未收到此运行的行情回执。':'本次运行未提供经授权的行情。'}</p></div>
       </section>
       <section className="panel route"><h2>协作工作流</h2>
-        <div className="steps">{stages.map((stage,i)=><button key={stage.id} data-stage={stage.id} aria-pressed={stage.id===focusedStage} onClick={()=>setSelected(stage.id)} disabled={!selectedRun}>
-          {stage.name}<small>{selectedRun?.tasks?.find(task=>task.title===nativeTitles[stage.id])?.status ? statusLabel(selectedRun.tasks.find(task=>task.title===nativeTitles[stage.id])!.status) : progress<0?'待宿主确认':i===progress?'当前环节':i>progress?'等待上游':'已推进'}</small>
+        <div className="steps" style={{'--step':Math.max(focusedIndex,0)} as React.CSSProperties} data-has-focus={focusedIndex>=0}>{stages.map((stage,i)=><button key={stage.id} data-stage={stage.id} aria-pressed={stage.id===focusedStage} onClick={()=>setSelected(stage.id)} disabled={!selectedRun}>
+          <span className="step-number" aria-hidden="true">0{i+1}</span>{stage.name}<small>{selectedRun?.tasks?.find(task=>task.title===nativeTitles[stage.id])?.status ? statusLabel(selectedRun.tasks.find(task=>task.title===nativeTitles[stage.id])!.status) : progress<0?'待宿主确认':i===progress?'当前环节':i>progress?'等待上游':'已推进'}</small>
         </button>)}</div>
-        <div className="result">
+        <div className="result"><div className="stage-content" key={focusedStage??'none'}>
           <h3>{focusedStage?stageNames[focusedStage]:'研究状态'}</h3>
           {focusedIndex>progress&&progress>=0 ? <p>等待上游回执，当前没有此环节结果。</p> :
             focusedIndex===progress&&selectedRun?.pendingRoles?.length ? <p>尚待：{selectedRun.pendingRoles.join('、')}</p> :
@@ -205,7 +215,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
             {(product.role||product.revision!==undefined)&&<p className="muted">{[product.role,product.revision!==undefined?'修订 '+product.revision:undefined].filter(Boolean).join(' · ')}</p>}
             <p className="report">{product.text}</p>{evidenceLinks(product.evidenceIds)}
           </article>)}</div> : selectedRun&&focusedStage&&focusedIndex<=progress&&<p className="muted">尚无此环节可公开的已验证材料。</p>}
-        </div>
+        </div></div>
       </section>
       {selectedRun&&!!selectedRun.tasks?.length&&<section className="panel"><h2>宿主任务</h2><ul className="task-list">{selectedRun.tasks.map(task=><li key={task.id}>{task.title} · {statusLabel(task.status)}</li>)}</ul></section>}
       {selectedRun&&<section className="panel"><h2>研究结果</h2>
@@ -217,13 +227,23 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
           <p>{isActive(selectedRun.status)?'研究尚未发布，不能当作完整结论。':'没有可展示的已发布研究报告。'}</p>}
       </section>}
       {selectedRun&&<section className="panel"><h2>证据索引</h2>
-        {selectedRun.evidence?.length?<div className="row">{selectedRun.evidence.map(evidence=><button key={evidence.id} data-evidence-id={evidence.id} onClick={event=>{opener.current=event.currentTarget;setDetail(evidence)}}>{evidence.id}</button>)}</div>:<p className="muted">此运行暂无已授权的证据摘要。</p>}
+        {selectedRun.evidence?.length?<div className="row">{selectedRun.evidence.map(evidence=><button key={evidence.id} data-evidence-id={evidence.id} onClick={event=>openDrawer('evidence',event.currentTarget,evidence.id)}>{evidence.id}</button>)}</div>:<p className="muted">此运行暂无已授权的证据摘要。</p>}
       </section>}
       <footer>仅展示授权的投研结果，不提供交易执行。</footer>
     </div></main>
-    <dialog className="inspect" ref={dialog} aria-labelledby="ta-evidence-title" onClose={closeEvidence} onCancel={event=>{event.preventDefault();setDetail(null)}}>
-      <button autoFocus onClick={()=>setDetail(null)}>关闭</button>
-      <h2 id="ta-evidence-title">{detail?.id??'证据'}</h2><p className="report">{detail?.summary}</p>
+    <dialog className="inspect" ref={dialog} aria-labelledby="ta-drawer-title" onClose={()=>opener.current?.focus()} onCancel={event=>{event.preventDefault();setDrawer(null)}}>
+      <div className="drawer-head"><h2 id="ta-drawer-title">{drawerKind==='history'?'运行历史':'证据详情'}</h2><button ref={drawerClose} onClick={()=>setDrawer(null)}>关闭</button></div>
+      {drawerKind==='history'? <>
+        <div className="row history-tools"><p className="muted">从宿主查看研究回执</p><button onClick={()=>setReadEpoch(x=>x+1)} disabled={!host}>刷新</button></div>
+        {listError && <p role="status" className="muted">运行历史暂不可用：{listError}</p>}
+        {runs.map(item=>{
+          const state=historyDisplayState(item,selectedRun,!runError)
+          return <button className="run" data-run-id={item.runId} key={item.runId} aria-pressed={item.runId===runId} onClick={()=>{setRunId(item.runId);setDrawer(null)}}>
+            <strong>{item.symbol||item.runId}</strong> <span>{state.isReceipt?'上次回执：':''}{statusLabel(state.status)}</span><small>{[item.runId,item.asOf].filter(Boolean).join(' · ')}</small>
+          </button>
+        })}
+        {!runs.length&&!listError&&<p className="muted">{host?'暂未收到宿主的运行列表。':'宿主投研服务未连接。'}</p>}
+      </>:<>{detail?<><h3>{detail.id}</h3><p className="report">{detail.summary}</p></>:<p className="muted">此回执中没有可展示的证据摘要。</p>}</>}
     </dialog>
   </div>
 }
