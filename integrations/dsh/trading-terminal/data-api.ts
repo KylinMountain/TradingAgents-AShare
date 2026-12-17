@@ -33,3 +33,21 @@ export function createDataClient(request:typeof fetch=(url,options)=>fetch(url,o
   }
   return {read:()=>call(),act:(input:DataAction)=>call(input)}
 }
+
+const coreCoverage = new Map([
+  ['market',['market','market_analyst','daily']],
+  ['fundamentals',['fundamentals','fundamentals_analyst','financials']],
+  ['news',['news','news_analyst']],
+  ['smart_money',['smart_money','smart_money_analyst','fund_flow','capital_flow']],
+])
+type CoverageState='available'|'missing'|'undeclared'
+export function coverageRows(latest:Snapshot|null|undefined):readonly [string,CoverageState][] {
+  const declared=new Map(Object.entries(latest?.coverage??{}))
+  const rows:[string,CoverageState][]=[]
+  for(const [key,aliases] of coreCoverage){
+    const values=aliases.flatMap(alias=>{const value=declared.get(alias);declared.delete(alias);return value?[value]:[]})
+    const value=values[0]??(key==='market'&&latest?.hasChart?'available':'undeclared')
+    rows.push([key,value])
+  }
+  return [...rows,...declared]
+}

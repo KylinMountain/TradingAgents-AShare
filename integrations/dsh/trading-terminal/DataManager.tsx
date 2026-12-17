@@ -1,7 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react'
-import {createDataClient,DataRefusal,MAX_PACKET_BYTES,type DataAction,type DataView} from './data-api'
+import {coverageRows,createDataClient,DataRefusal,MAX_PACKET_BYTES,type DataAction,type DataView} from './data-api'
 import {dataCss} from './data-css'
 const labels:Record<string,string>={market:'日线行情',fundamentals:'公司财报',news:'资讯',smart_money:'资金流',market_analyst:'日线行情',fundamentals_analyst:'公司财报',news_analyst:'资讯',smart_money_analyst:'资金流',social_media_analyst:'舆情',macro_analyst:'宏观与行业',volume_price_analyst:'量价关系'}
+const coverageLabel=(key:string)=>Object.hasOwn(labels,key)?labels[key]:key
 const attemptNames:Record<string,string>={saved:'快照已验收',unchanged:'内容未变，已去重',failed:'处理失败，未覆盖上次快照',queued:'已排队',running:'处理中'}
 const sourceName=(source:string)=>source==='operator'?'宿主配置的本地源':'导入的授权 JSON'
 const timeText=(value:string)=>new Date(value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
@@ -53,10 +54,8 @@ export function DataManager(){
   }
   const latest=view?.latest, schedule=view?.schedule, attempt=view?.lastAttempt
   const available=!!view?.configured&&!error&&!loading&&!busy
-  const rows=latest?Object.entries(latest.coverage):[]
-  const hasMarket=rows.some(([key])=>key==='market'||key==='market_analyst'||key==='daily')
-  const coverage=latest&&!hasMarket?[['market',latest.hasChart?'available':'missing'],...rows]:rows
-  const missing=coverage.filter(([,status])=>status==='missing').map(([key])=>labels[key]??key)
+  const coverage=coverageRows(latest)
+  const missing=coverage.filter(([,status])=>status==='missing').map(([key])=>coverageLabel(key))
   const ready=coverage.filter(([,status])=>status==='available').length
   return <main className="data-manager" data-data-manager aria-busy={loading}>
     <style>{dataCss}</style>
@@ -78,9 +77,8 @@ export function DataManager(){
           <input ref={file} type="file" accept=".json,application/json" hidden aria-label="选择授权 JSON 快照" onChange={e=>{const selected=e.currentTarget.files?.[0];e.currentTarget.value='';choose(selected)}}/>
           <p className="data-meta">当前读取 · {latest?sourceName(latest.source):'暂无已验收快照'} · 单文件 JSON（最多 48,000 字节）</p>
           <div className="data-table"><table className="data-coverage"><thead><tr><th>数据类型</th><th>来源</th><th>截至</th><th>状态</th></tr></thead>
-            <tbody>{coverage.map(([key,status])=><tr key={key}><th scope="row">{labels[key]??key}</th><td>{status==='available'&&latest?sourceName(latest.source):'—'}</td><td>{status==='available'?latest?.asOf:'—'}</td><td><span className={status==='missing'?'data-missing':'badge'}>{status==='available'?'已覆盖':'缺项'}</span></td></tr>)}</tbody>
+            <tbody>{coverage.map(([key,status])=><tr key={key}><th scope="row">{coverageLabel(key)}</th><td>{status==='available'&&latest?sourceName(latest.source):'—'}</td><td>{status==='available'?latest?.asOf:'—'}</td><td><span className={status==='missing'?'data-missing':status==='available'?'badge':'data-neutral'}>{status==='available'?'已覆盖':status==='missing'?'缺项':'未声明'}</span></td></tr>)}</tbody>
           </table></div>
-          {!coverage.length&&<p className="data-meta">尚无可展示的覆盖声明。</p>}
           {!!view?.snapshots.length&&<details className="data-snapshots"><summary>已验收快照（{view.snapshots.length}）</summary><ul>{view.snapshots.map((s,i)=><li key={i}>{s.symbol} · 截至 {s.asOf} · {s.version} · {sourceName(s.source)}</li>)}</ul></details>}
         </section>
         <section className="data-sync">

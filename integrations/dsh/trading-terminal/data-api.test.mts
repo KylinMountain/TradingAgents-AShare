@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {createDataClient,parseDataView} from './data-api.ts'
+import {coverageRows,createDataClient,parseDataView} from './data-api.ts'
 const state={ok:true,configured:true,sourceConfigured:true,
   latest:{symbol:'600000.SH',asOf:'2026-01-05',version:'TEST-DATA',importedAt:'2026-01-05T00:00:00Z',source:'import',coverage:{news:'missing'},hasChart:false,path:'/discarded',secret:'discarded'},
   snapshots:[],lastAttempt:{at:'2026-01-05T00:00:00Z',status:'unchanged'},schedule:{enabled:false,status:'disabled',time:'18:00',timezone:'Asia/Shanghai',days:'trading-days'}}
@@ -25,4 +25,12 @@ test('sends only packet bytes as parsed JSON and refuses unsupported scheduling'
   const schedule={action:'schedule',time:'18:00',timezone:'Asia/Shanghai',days:'trading-days',enabled:false} as const
   await assert.rejects(client.act(schedule),/没有采集服务/)
   assert.deepEqual(requests,[undefined,{action:'import',packet:{version:'TEST-DATA'}},schedule])
+})
+
+test('core coverage separates unavailable declarations from undeclared categories',()=>{
+  const latest=parseDataView(state).latest!
+  assert.deepEqual(coverageRows(null),[['market','undeclared'],['fundamentals','undeclared'],['news','undeclared'],['smart_money','undeclared']])
+  assert.deepEqual(coverageRows({...latest,hasChart:true,coverage:{fundamentals_analyst:'available',news:'missing',macro_analyst:'available'}}),
+    [['market','available'],['fundamentals','available'],['news','missing'],['smart_money','undeclared'],['macro_analyst','available']])
+  assert.deepEqual(coverageRows({...latest,coverage:{daily:'missing'}})[0],['market','missing'])
 })
