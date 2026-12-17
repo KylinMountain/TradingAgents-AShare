@@ -1,0 +1,3 @@
+- insert:
+    - id: tradingagents-terminal
+      name: '@tradingagents/dsh-terminal'

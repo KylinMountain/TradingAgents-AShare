@@ -1,0 +1,21 @@
+{
+  "name": "@tradingagents/dsh-terminal",
+  "version": "0.1.0",
+  "description": "Synthetic TradingAgents research terminal for DeepSeek Harness",
+  "type": "module",
+  "exports": {
+    ".": "./host.mjs",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["host.mjs", "cordis.patch.yml", "lib/client.js"],
+  "engines": {"dsh": ">=0.3.0-rc.2 <0.4.0"},
+  "dsh": {
+    "bundle": {"patch": "./cordis.patch.yml"},
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-api-session-controller", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  },
+  "scripts": {"build": "node build-client.mjs"}
+}
