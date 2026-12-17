@@ -43,6 +43,7 @@ export const terminalCss = `
   .receipts{color:var(--muted);font-size:12px}.receipts summary{cursor:pointer}
   .finished{padding:16px 0;border-top:1px solid var(--line)}
   .publication{border-bottom:1px solid var(--line);padding:14px 0}.publication h3{margin-bottom:5px}.publication .report{font-size:15px}
+  .publication-evidence,.publication-limits{margin-top:13px;border-top:1px solid var(--line);padding-top:10px}.publication-limits ul{margin:6px 0 0;padding-inline-start:17px;overflow-wrap:anywhere}
   .evidence-links{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}.evidence-links button{color:var(--teal)}
   .composer{background:var(--paper)}.composer-inner{padding:10px 0 12px;border-top:1px solid var(--line)}
   .composer form{border:1px solid var(--line);border-radius:16px;padding:8px 10px;background:var(--surface)}
@@ -60,6 +61,7 @@ export const terminalCss = `
   .badge{display:inline-block;border-radius:999px;padding:3px 9px;background:var(--picked);color:var(--teal);font-size:12px;margin-bottom:6px}
   .role-list{margin-top:12px}.role-list button,.history-row{width:100%;display:grid;align-items:center;gap:8px;background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;text-align:left}
   .role-list button{min-height:60px;grid-template-columns:34px minmax(0,1fr) auto auto;padding:7px 0}
+  .role-copy{min-width:0;display:grid;gap:2px}.seat-excerpt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .role-list button:hover,.history-row:hover,.history-row[aria-pressed=true]{background:var(--picked)}
   .role-icon{width:29px;height:29px;border-radius:8px;display:grid;place-items:center;color:var(--role);background:color-mix(in srgb,var(--role) 12%,var(--surface))}
   .role-icon svg{width:18px;height:18px}.rail-note{margin-top:24px}
@@ -77,6 +79,18 @@ export const terminalCss = `
   .conversation,.composer-inner{width:calc(100% - 28px)}
   .phases button{grid-template-columns:23px minmax(0,1fr) minmax(0,1fr) 12px;gap:4px}
   .phase-meta{display:none}
+}
+@media(max-height:780px){
+  .ta-terminal .command-bar{min-height:54px}
+  .ta-terminal .conversation{padding-block:18px 15px}
+  .ta-terminal .question-bubble{padding-block:6px;margin-bottom:16px}
+  .ta-terminal .byline{margin-bottom:7px}
+  .ta-terminal .chart,.ta-terminal .chart-notice,.ta-terminal .phases{margin-top:8px}
+  .ta-terminal .chart{padding-block:7px}
+  .ta-terminal .chart svg{height:clamp(66px,12vh,94px)}
+  .ta-terminal .phases button{min-height:39px;padding-block:5px}
+  .ta-terminal .composer-inner{padding-block:7px}
+  .ta-terminal .role-list button{min-height:52px}
 }
 @keyframes ta-rail{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
 @keyframes ta-sheet{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}

@@ -61,14 +61,19 @@ function parseRun(raw: unknown, runId:string):TerminalRun{
       !['analyst','research','trader','risk'].includes(String(row.stage)))return []
     const references=strings(row.evidenceIds)
     if(!references.length||references.some(id=>!exactEvidenceIds.has(id)))return []
+    const limitations=Array.isArray(row.limitations)&&row.limitations.length>0&&row.limitations.length<=3&&
+      row.limitations.every((item):item is string=>typeof item==='string'&&!!item.trim()&&item.length<=256)
+      ?row.limitations:undefined
     return [{stage:row.stage as TerminalProduct['stage'],title:row.title,text:row.text,id:stringValue(row.id),taskId:stringValue(row.taskId),
-      evidenceIds:[...new Set(references)],role:stringValue(row.role),revision:revisionValue(row.revision)}]
+      evidenceIds:[...new Set(references)],limitations,role:stringValue(row.role),revision:revisionValue(row.revision)}]
   }
   const products=Array.isArray(v.products)?v.products.flatMap(published):[]
   const rawReport=object(v.report)
   const synthesis=published(rawReport?.synthesis)[0], risk=published(rawReport?.risk)[0]
   const sameProduct=(product:TerminalProduct)=>products.some(candidate=>candidate.stage===product.stage&&candidate.role===product.role&&
     candidate.id===product.id&&candidate.taskId===product.taskId&&candidate.revision===product.revision&&candidate.title===product.title&&candidate.text===product.text&&
+    (candidate.limitations?.length??0)===(product.limitations?.length??0)&&
+    (candidate.limitations??[]).every((item,index)=>item===product.limitations?.[index])&&
     candidate.evidenceIds.length===product.evidenceIds.length&&candidate.evidenceIds.every((id,index)=>id===product.evidenceIds[index]))
   const report=v.stage==='complete'&&v.status==='completed'&&rawReport?.kind==='published'&&
     typeof v.outcome==='string'&&rawReport.outcome===v.outcome&&['approved_for_research','rejected','revision_exhausted'].includes(v.outcome)&&

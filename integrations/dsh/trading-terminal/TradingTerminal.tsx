@@ -27,7 +27,7 @@ export type TerminalRunSummary = Readonly<{runId:string; rootSessionId?:string; 
 export type TerminalEvidence = Readonly<{id:string; summary:string}>
 export type TerminalProduct = Readonly<{
   stage:'analyst'|'research'|'trader'|'risk'; title:string; text:string; id?:string; taskId?:string;
-  evidenceIds:readonly string[]; role?:string; revision?:number;
+  evidenceIds:readonly string[]; limitations?:readonly string[]; role?:string; revision?:number;
 }>
 export type TerminalAnalyst = Readonly<{role:string; status:string; taskId?:string; revision?:number}>
 export type TerminalEvent = Readonly<{id:string; kind:string; at:string; taskId?:string; role?:string; stage?:string}>
@@ -54,6 +54,10 @@ const saveSelected = (runId: string | null) => {
 
 type Rail = {kind:'history'}|{kind:'stage';stage:string;role?:string;evidenceId?:string}
 const eventNames:Record<string,string>={reserved:'已登记',native_root_ready:'宿主会话就绪',stage_claimed:'阶段已认领',role_claimed:'席位已认领',role_published:'席位结果已发布',accepted:'宿主已接收',queued:'已入队',started:'已开始',running:'进行中',completed:'已完成',failed:'失败',claimed:'已认领',delivered:'已交付',stage_started:'阶段已开始',stage_completed:'阶段已完成',run_started:'运行已开始',run_completed:'运行已完成',run_failed:'运行失败',task_completed:'任务已完成',task_claimed:'任务已认领',task_delivered:'任务已交付'}
+function excerpt(text:string){
+  const compact=Array.from(text.replace(/\s+/g,' ').trim())
+  return compact.length>96?compact.slice(0,95).join('')+'…':compact.join('')
+}
 const stateDot = (status:string) => status==='completed'?'done':status==='running'||status==='in_progress'?'live':'idle'
 
 /** Actual authorized OHLC. Color convention is A-share red up/green down. */
@@ -231,7 +235,8 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
   function publication(value:TerminalProduct){return <article className="publication" key={value.id??[value.role,value.revision,value.title].join('/')}>
     <h3>{value.stage==='research'&&value.role==='research_manager'?'研究总监 · 阶段综合':value.role==='risk_judge'?'独立风控 · 最终裁决':value.role?roleLabels[value.role]??value.title:value.title}</h3><p className="report">{value.text}</p>
     {value.revision!==undefined&&<small>修订 {value.revision}</small>}
-    {evidenceLinks(value.evidenceIds,value.stage)}
+    {value.evidenceIds.length>0&&<div className="publication-evidence"><p className="eyebrow">证据</p>{evidenceLinks(value.evidenceIds,value.stage)}</div>}
+    {!!value.limitations?.length&&<section className="publication-limits"><p className="eyebrow">未确认 / 反证</p><ul>{value.limitations.map((item,index)=><li key={index}>{item}</li>)}</ul></section>}
   </article>}
   return <div className="ta-terminal" ref={shell} data-theme={theme} data-narrow={narrow}>
     <style>{terminalCss}</style>
@@ -294,9 +299,12 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
           </>:<>
             <h2 id={titleId}>{stageNames[rail.stage]}</h2>
             {rail.stage==='analyst'&&roster.length>0?<><p className="badge">已完成 {done}/{roster.length} 席</p><span className="muted"> 本轮启用 {roster.length} 席</span>
-              <div className="role-list">{roster.map(seat=><button key={seat.role} data-role={seat.role} onClick={e=>{nestedOpener.current=e.currentTarget;setRail({...rail,role:seat.role})}}>
-                <RoleIcon role={seat.role}/><strong>{roleLabels[seat.role]??seat.role}</strong><small className="phase-status"><i className={stateDot(seat.status)}/>{statusLabel(seat.status)}</small><span aria-hidden="true">›</span>
-              </button>)}</div></>:publications.length?publications.map(publication):<p className="muted">尚无此阶段可展示的已发布材料。</p>}
+              <div className="role-list">{roster.map(seat=>{
+                const product=seat.status==='completed'&&seat.taskId?selectedRun?.products?.filter(item=>item.stage==='analyst'&&item.role===seat.role&&item.taskId===seat.taskId).at(-1):undefined
+                return <button key={seat.role} data-role={seat.role} onClick={e=>{nestedOpener.current=e.currentTarget;setRail({...rail,role:seat.role})}}>
+                  <RoleIcon role={seat.role}/><span className="role-copy"><strong>{roleLabels[seat.role]??seat.role}</strong>{product&&<small className="seat-excerpt">{excerpt(product.text)}</small>}</span><small className="phase-status"><i className={stateDot(seat.status)}/>{statusLabel(seat.status)}</small><span aria-hidden="true">›</span>
+                </button>
+              })}</div></>:publications.length?publications.map(publication):<p className="muted">尚无此阶段可展示的已发布材料。</p>}
           </>}
           {waiting&&<p className="rail-note muted">运行尚未结束，此详情不会随回执跳转。</p>}
         </div>}

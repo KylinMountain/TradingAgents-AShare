@@ -94,3 +94,13 @@ test('final reply requires settled status, canonical published products and matc
     assert.equal((await get({...view,...next}))?.report,null)
   }
 })
+
+test('renders only explicitly supplied, bounded publication limitations',async()=>{
+  const published={kind:'published',stage:'analyst',role:'smart_money_analyst',title:'Research',text:'Published text',taskId:'seat1',evidenceIds:['E1']}
+  const view={...first,status:'running',evidence:[{id:'E1',summary:'Authorized'}],
+    products:[{...published,limitations:['Source identity unconfirmed']},{...published,limitations:[17]},{...published,limitations:['a'.repeat(257)]},published]}
+  const api=createTerminalHost(async()=>read({ok:true,view}))
+  const run=await api.read('run-one')
+  assert.deepEqual(run?.products?.map(p=>p.limitations),[['Source identity unconfirmed'],undefined,undefined,undefined])
+  assert.equal(run?.products?.[0]?.taskId,'seat1')
+})
