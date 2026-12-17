@@ -1,9 +1,8 @@
 // Lucide 1.42.0 icon geometry; see LUCIDE-LICENSE.txt.
 import React from "react"
 export const roleLabels:Readonly<Record<string,string>>={"market_analyst":"市场走势","social_media_analyst":"舆情","news_analyst":"新闻","fundamentals_analyst":"基本面","macro_analyst":"宏观与行业","smart_money_analyst":"资金动向","volume_price_analyst":"量价关系","bull_researcher":"多头研究","bear_researcher":"空头研究","research_manager":"研究总监","trader":"Trader","risk_judge":"风控裁决"}
-const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:string;attrs:object}[]}>>={
+const definitions:Readonly<Record<string,{nodes:readonly {type:string;attrs:object}[]}>>={
   "market_analyst": {
-    "color": "#347968",
     "nodes": [
       {
         "type": "path",
@@ -20,7 +19,6 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
     ]
   },
   "social_media_analyst": {
-    "color": "#864d75",
     "nodes": [
       {
         "type": "path",
@@ -31,7 +29,6 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
     ]
   },
   "news_analyst": {
-    "color": "#346780",
     "nodes": [
       {
         "type": "path",
@@ -64,7 +61,6 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
     ]
   },
   "fundamentals_analyst": {
-    "color": "#527144",
     "nodes": [
       {
         "type": "rect",
@@ -139,7 +135,6 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
     ]
   },
   "macro_analyst": {
-    "color": "#67558a",
     "nodes": [
       {
         "type": "path",
@@ -162,7 +157,6 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
     ]
   },
   "smart_money_analyst": {
-    "color": "#916033",
     "nodes": [
       {
         "type": "line",
@@ -182,7 +176,6 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
     ]
   },
   "volume_price_analyst": {
-    "color": "#9a5264",
     "nodes": [
       {
         "type": "path",
@@ -195,7 +188,7 @@ const definitions:Readonly<Record<string,{color:string;nodes:readonly {type:stri
 }
 export function RoleIcon({role}:{role:string}) {
   const icon=definitions[role]
-  return <span className="role-icon" aria-hidden="true" style={{'--role':icon?.color??'#527568'} as React.CSSProperties}>
+  return <span className="role-icon" aria-hidden="true">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{icon?icon.nodes.map((n,index)=>React.createElement(n.type,{...n.attrs,key:index})):<path d="M7 12h10m-5-5v10"/>}</svg>
   </span>
 }

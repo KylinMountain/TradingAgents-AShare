@@ -259,7 +259,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
                     const status=native?.status
                     return <button key={stage.id} data-stage={stage.id} data-native-current={phase===stage.id&&!!status} aria-pressed={activeStage===stage.id} disabled={!selectedRun} onClick={e=>activeStage===stage.id?closeRail():openRail({kind:'stage',stage:stage.id},e.currentTarget)}>
                       <span className="index">0{i+1}</span><strong>{stage.name}</strong>
-                      <span className="phase-status"><i className={stateDot(status??'pending')}/>{stage.id==='analyst'&&roster.length?`已完成 ${done}/${roster.length} 席`:status?statusLabel(status):'待宿主确认'}</span>
+                      <span className="phase-status"><i aria-hidden="true" className={stateDot(status??'pending')}/>{stage.id==='analyst'&&roster.length?`已完成 ${done}/${roster.length} 席`:status?statusLabel(status):'待宿主确认'}</span>
                       <span className="phase-meta">{stage.id==='analyst'&&roster.length?[live?`${live} 席进行中`:'',pending?`${pending} 席等待`:''].filter(Boolean).join(' · '):null}</span><span aria-hidden="true">↗</span>
                     </button>
                   })}
@@ -271,7 +271,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
           </div>
         </div>
         <div className="composer"><div className="composer-inner">
-          {(uncertain||submitError)&&<div role="alert" className="feedback"><strong>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong><p>{submitError}{uncertain?' 不会自动重提。':''}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
+          {(uncertain||submitError)&&<div role="alert" className="feedback"><strong><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.7v3.5m0 2.8h.01"/></svg>{uncertain?'提交结果尚未确认':'未能提交研究'}</strong><p>{submitError}{uncertain?' 不会自动重提。':''}</p>{uncertain&&<button onClick={()=>void recover()} disabled={busy||!host}>回查这次提交</button>}</div>}
           <form onSubmit={submit}>
             {!waiting&&<div className="fields"><label>标的<input value={symbol} onChange={e=>setSymbol(e.target.value)} required maxLength={24} placeholder="000001.SZ"/></label><label>数据截至<input value={asOf} onChange={e=>setAsOf(e.target.value)} type="date" required/></label></div>}
             <div className="send-line"><label className="question-input"><span className="sr-only">研究问题</span><textarea placeholder={waiting?'等待本轮研究回执…':'输入研究问题…'} value={waiting?'':question} disabled={waiting} onChange={e=>setQuestion(e.target.value)} required maxLength={500}/></label><button type="submit" aria-label="发起研究" title="发起研究" disabled={!host||busy||waiting||!!uncertain}>↑</button></div>
@@ -302,7 +302,7 @@ export function TradingTerminal({host}: {host?: TerminalHost}) {
               <div className="role-list">{roster.map(seat=>{
                 const product=seat.status==='completed'&&seat.taskId?selectedRun?.products?.filter(item=>item.stage==='analyst'&&item.role===seat.role&&item.taskId===seat.taskId).at(-1):undefined
                 return <button key={seat.role} data-role={seat.role} onClick={e=>{nestedOpener.current=e.currentTarget;setRail({...rail,role:seat.role})}}>
-                  <RoleIcon role={seat.role}/><span className="role-copy"><strong>{roleLabels[seat.role]??seat.role}</strong>{product&&<small className="seat-excerpt">{excerpt(product.text)}</small>}</span><small className="phase-status"><i className={stateDot(seat.status)}/>{statusLabel(seat.status)}</small><span aria-hidden="true">›</span>
+                  <RoleIcon role={seat.role}/><span className="role-copy"><strong>{roleLabels[seat.role]??seat.role}</strong>{product&&<small className="seat-excerpt">{excerpt(product.text)}</small>}</span><small className="phase-status"><i aria-hidden="true" className={stateDot(seat.status)}/>{statusLabel(seat.status)}</small><span aria-hidden="true">›</span>
                 </button>
               })}</div></>:publications.length?publications.map(publication):<p className="muted">尚无此阶段可展示的已发布材料。</p>}
           </>}
