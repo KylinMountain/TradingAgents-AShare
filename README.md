@@ -12,8 +12,8 @@
 > [插件仓库](https://github.com/KylinMountain/tradingagents-dsh) · [官网](https://ta.xiruistar.cn) · QQ 群 895962111
 
 <div align="center">
-  <a href="https://github.com/KylinMountain/tradingagents-dsh"><img src="https://raw.githubusercontent.com/KylinMountain/tradingagents-dsh/main/docs/images/study-report.png" width="80%" alt="DeepSeek Harness 插件里的一份研究报告：事实和出处，下面并排列出有利和不利的论据"/></a>
-  <p><em>DeepSeek Harness 插件里的一份研究报告</em></p>
+  <a href="https://github.com/KylinMountain/tradingagents-dsh"><img src="https://raw.githubusercontent.com/KylinMountain/tradingagents-dsh/main/docs/images/flow.webp" width="80%" alt="DeepSeek Harness 插件里的一次研究：输入问题，资料图表逐个出现，团队图上各席位依次工作，最后给出报告"/></a>
+  <p><em>DeepSeek Harness 插件里一次真实研究的录屏，约 5 分钟剪到 25 秒</em></p>
 </div>
 
 > 🎁 **用 Codex / Claude Code 有困难？** 推荐中转服务 **[windapi](https://windapi.ai/sign-up?aff=eMfU)** —— 一个 Key 通调 **GPT / Claude / Grok** 等主流模型，畅用 **Codex / Claude Code**，也能直接用于本项目分析；国内直连免翻墙、支持支付宝 / 微信充值，倍率 `0.06`。👉 **[点此注册即用](https://windapi.ai/sign-up?aff=eMfU)**
