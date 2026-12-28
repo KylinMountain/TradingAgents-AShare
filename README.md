@@ -2,7 +2,19 @@
 
 本项目是基于多智能体协作的 A 股深度分析系统，模拟顶级投研机构的决策闭环，通过 14 名专业 Agent 的多空辩论与风控博弈，为投资者提供结构化的交易建议。
 
-[在线体验](https://app.510168.xyz) | [Releases](https://github.com/KylinMountain/TradingAgents-AShare/releases) | [OpenClaw 技能](https://clawhub.ai/kylinmountain/tradingagents-analysis)
+[在线体验](https://app.510168.xyz) | [DeepSeek Harness 插件](https://github.com/KylinMountain/tradingagents-dsh) | [Releases](https://github.com/KylinMountain/TradingAgents-AShare/releases) | [OpenClaw 技能](https://clawhub.ai/kylinmountain/tradingagents-analysis)
+
+> [!NOTE]
+> **新：TradingAgents-AShare 现在有 DeepSeek Harness 插件。** 装进 DeepSeek Harness 桌面应用就能用，不用自己部署：说出一只股票，一组智能体读资料、多空辩论、独立复核，交出一份每条论据都有出处的报告。还有大盘、板块热力图、盘中异动、个股行情、自选股和每日资讯。用你在 DeepSeek Harness 里设置的模型，研究记录留在自己的电脑上。
+>
+> 安装：侧边栏「插件」→「添加插件」→ 输入 `tradingagents-dsh` →「安装」→「立即启用」。
+>
+> [插件仓库](https://github.com/KylinMountain/tradingagents-dsh) · [官网](https://ta.xiruistar.cn) · QQ 群 895962111
+
+<div align="center">
+  <a href="https://github.com/KylinMountain/tradingagents-dsh"><img src="https://raw.githubusercontent.com/KylinMountain/tradingagents-dsh/main/docs/images/study-report.png" width="80%" alt="DeepSeek Harness 插件里的一份研究报告：事实和出处，下面并排列出有利和不利的论据"/></a>
+  <p><em>DeepSeek Harness 插件里的一份研究报告</em></p>
+</div>
 
 > 🎁 **用 Codex / Claude Code 有困难？** 推荐中转服务 **[windapi](https://windapi.ai/sign-up?aff=eMfU)** —— 一个 Key 通调 **GPT / Claude / Grok** 等主流模型，畅用 **Codex / Claude Code**，也能直接用于本项目分析；国内直连免翻墙、支持支付宝 / 微信充值，倍率 `0.06`。👉 **[点此注册即用](https://windapi.ai/sign-up?aff=eMfU)**
 
